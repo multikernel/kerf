@@ -152,6 +152,7 @@ class InstanceResources:
     memory_base: int
     memory_bytes: int
     devices: List[str]  # List of device references
+    virtio: List[str] = None  # virtio device kinds served by the host, e.g. ["net"]
 
 
 @dataclass

@@ -53,6 +53,10 @@ def _shrink_regions(regions: List[Tuple[int, int]], remove_bytes: int) -> List[T
     return taken
 
 
+VIRTIO_IDS = {"net": 1, "blk": 2, "console": 3, "fs": 26}
+VIRTIO_QUEUES = {"net": 2, "blk": 1, "console": 2, "fs": 2}
+
+
 class OverlayGenerator:
     """Generates device tree overlay blobs (DTBO) from device tree model deltas."""
 
@@ -317,6 +321,16 @@ class OverlayGenerator:
             fdt_sw.property("cpus", pack_cpu_ids(instance.resources.cpus))
 
             fdt_sw.property_u64("memory-bytes", instance.resources.memory_bytes)
+
+            if instance.resources.virtio:
+                fdt_sw.begin_node("virtio")
+                for index, kind in enumerate(instance.resources.virtio):
+                    fdt_sw.begin_node(f"{kind}@{index}")
+                    fdt_sw.property_u32("device-id", VIRTIO_IDS[kind])
+                    fdt_sw.property_u32("queues", VIRTIO_QUEUES[kind])
+                    fdt_sw.property_u32("queue-size", 256)
+                    fdt_sw.end_node()
+                fdt_sw.end_node()
 
             fdt_sw.end_node()  # End resources
 
