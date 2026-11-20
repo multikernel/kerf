@@ -300,7 +300,7 @@ def _route(instance_name: str, index: int, address: str) -> None:
 )
 @click.option(
     "--virtio",
-    help="Host-served virtio devices, comma-separated: net,blk,console,fs. net:ADDRESS also puts the device on the host's network at that IPv4 address",
+    help="Host-served virtio devices, comma-separated: net,blk,console,fs, and rng,gpu,input for a process to serve, optionally named (input:keyboard). net:ADDRESS also puts the device on the host's network at that IPv4 address",
 )
 @click.option(
     "--input",
