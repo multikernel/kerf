@@ -54,8 +54,11 @@ def _shrink_regions(regions: List[Tuple[int, int]], remove_bytes: int) -> List[T
     return taken
 
 
-VIRTIO_IDS = {"net": 1, "blk": 2, "console": 3, "fs": 26}
-VIRTIO_QUEUES = {"net": 2, "blk": 1, "console": 2, "fs": 2}
+VIRTIO_IDS = {"net": 1, "blk": 2, "console": 3, "fs": 26, "rng": 4, "gpu": 16, "input": 18}
+VIRTIO_QUEUES = {"net": 2, "blk": 1, "console": 2, "fs": 2, "rng": 1, "gpu": 2, "input": 2}
+# Served by a process, which asks the kernel for its device by this name
+VIRTIO_NAMED_KINDS = {"rng", "gpu", "input"}
+VIRTIO_NAME_MAX = 15
 
 
 def virtio_addresses(specs):
@@ -76,16 +79,27 @@ def virtio_addresses(specs):
 
 
 def virtio_nodes(specs):
-    """Turn --virtio entries ("kind" or "net:ADDRESS") into (node name, kind) pairs."""
+    """Turn --virtio entries ("kind", "kind:name" or "net:ADDRESS") into (node name, kind) pairs."""
     nodes = []
     virtio_addresses(specs)
     for index, spec in enumerate(specs):
-        kind, _, argument = spec.partition(":")
+        kind, _, name = spec.partition(":")
         if kind not in VIRTIO_IDS:
             raise ValueError(f"unknown virtio device kind '{kind}'")
-        if argument and kind != "net":
-            raise ValueError(f"virtio device kind '{kind}' takes no name")
-        nodes.append((f"{kind}@{index}", kind))
+        if kind == "net":
+            nodes.append((f"{kind}@{index}", kind))
+            continue
+        if kind not in VIRTIO_NAMED_KINDS:
+            if name:
+                raise ValueError(f"virtio device kind '{kind}' takes no name")
+            nodes.append((f"{kind}@{index}", kind))
+            continue
+        name = name or kind
+        if len(name) > VIRTIO_NAME_MAX or not name.replace("-", "").replace("_", "").isalnum():
+            raise ValueError(f"bad virtio device name '{name}'")
+        if any(name == other for other, _ in nodes):
+            raise ValueError(f"virtio device name '{name}' used twice")
+        nodes.append((name, kind))
     return nodes
 
 
