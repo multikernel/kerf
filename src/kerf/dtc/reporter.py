@@ -18,6 +18,7 @@ Validation report generation and formatting.
 
 from typing import List, Dict, Any
 from ..models import GlobalDeviceTree, ValidationResult
+from ..topology import format_cpu_id
 
 
 class ValidationReporter:
@@ -112,10 +113,10 @@ class ValidationReporter:
 
         lines.append(f"  CPUs: {cpus.total} total")
         lines.append(
-            f"    Host reserved: {cpus.host_reserved[0]}-{cpus.host_reserved[-1]} ({host_count} CPUs, {host_percent:.0f}%)"
+            f"    Host reserved: {format_cpu_id(cpus.host_reserved[0])}-{format_cpu_id(cpus.host_reserved[-1])} ({host_count} CPUs, {host_percent:.0f}%)"
         )
         lines.append(
-            f"    Memory pool: {cpus.available[0]}-{cpus.available[-1]} ({available_count} CPUs, {memory_pool_percent:.0f}%)"
+            f"    Memory pool: {format_cpu_id(cpus.available[0])}-{format_cpu_id(cpus.available[-1])} ({available_count} CPUs, {memory_pool_percent:.0f}%)"
         )
 
         # Memory information
@@ -166,7 +167,7 @@ class ValidationReporter:
             # CPU allocation
             cpu_count = len(instance.resources.cpus)
             cpu_range = (
-                f"{instance.resources.cpus[0]}-{instance.resources.cpus[-1]}"
+                f"{format_cpu_id(instance.resources.cpus[0])}-{format_cpu_id(instance.resources.cpus[-1])}"
                 if instance.resources.cpus
                 else "none"
             )

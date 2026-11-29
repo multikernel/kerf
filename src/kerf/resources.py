@@ -28,7 +28,7 @@ import libfdt
 
 from .models import GlobalDeviceTree, PoolMemoryRegion
 from .exceptions import ResourceError
-from .topology import cpu_id_name
+from .topology import cpu_id_name, format_cpu_ids, logical_to_physical
 
 IOMEM_PATH = "/proc/iomem"
 
@@ -277,6 +277,16 @@ def get_available_cpus(tree: GlobalDeviceTree) -> Set[int]:
     return set(tree.hardware.cpus.available) - allocated
 
 
+def known_cpu_ids(tree: GlobalDeviceTree) -> Set[int]:
+    """
+    Physical IDs of every CPU of the machine.
+
+    The host stops reporting the CPUs it gave to the pool on x86, so both
+    have to be asked.
+    """
+    return set(logical_to_physical().values()) | set(tree.hardware.cpus.available)
+
+
 def get_allocated_cpus(tree: GlobalDeviceTree) -> Set[int]:
     """
     Get set of CPUs currently allocated to instances.
@@ -382,8 +392,8 @@ def validate_cpu_allocation(
     invalid_cpus = requested_set - hardware_cpus
     if invalid_cpus:
         raise ResourceError(
-            f"Invalid {cpu_id_name()}s requested: {sorted(invalid_cpus)}. "
-            f"Available {cpu_id_name()}s: {sorted(hardware_cpus)}"
+            f"Invalid {cpu_id_name()}s requested: {format_cpu_ids(sorted(invalid_cpus))}. "
+            f"Available {cpu_id_name()}s: {format_cpu_ids(sorted(hardware_cpus))}"
         )
 
     # Check APIC IDs are available
@@ -396,10 +406,10 @@ def validate_cpu_allocation(
                 continue
             conflict_cpus = set(instance.resources.cpus) & unavailable
             if conflict_cpus:
-                conflicts.append(f"{instance.name} uses {cpu_id_name()}s {sorted(conflict_cpus)}")
+                conflicts.append(f"{instance.name} uses {cpu_id_name()}s {format_cpu_ids(sorted(conflict_cpus))}")
 
         conflict_msg = ", ".join(conflicts) if conflicts else "allocated to other instances"
-        raise ResourceError(f"{cpu_id_name()}s {sorted(unavailable)} are not available ({conflict_msg})")
+        raise ResourceError(f"{cpu_id_name()}s {format_cpu_ids(sorted(unavailable))} are not available ({conflict_msg})")
 
 
 def find_next_instance_id(tree: GlobalDeviceTree) -> int:

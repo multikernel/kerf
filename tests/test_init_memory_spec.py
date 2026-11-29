@@ -73,11 +73,11 @@ def test_memory_none_cannot_be_mixed(spec):
 
 @pytest.mark.parametrize("spec", ["none", "NONE", " none "])
 def test_cpus_none_asks_for_nothing(spec):
-    assert parse_cpu_request(spec) == []
+    assert not parse_cpu_request(spec)
 
 
 def test_cpus_are_still_parsed():
-    assert parse_cpu_request("1-3,8") == [1, 2, 3, 8]
+    assert parse_cpu_request("1-3,8") == [(1, 3), (8, 8)]
 
 
 @pytest.mark.parametrize("spec", ["none,4", "4,none", "none,0"])

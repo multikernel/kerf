@@ -371,7 +371,8 @@ pip install -e .
 kerf --help
 kerf init --help
 
-# Find the physical IDs of the CPUs to hand over
+# Find the physical IDs of the CPUs to hand over. On arm64 they are MPIDRs,
+# written in hex: --cpus=0x100-0x103 takes the CPUs that exist in that range
 kerf cpus
 
 # Carve a pool out of the host: 7 CPUs (by APIC ID) and 1GB on their NUMA node

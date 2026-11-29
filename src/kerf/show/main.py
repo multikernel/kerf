@@ -36,6 +36,7 @@ from ..metadata import load_instance_metadata
 from ..models import DeviceInfo, GlobalDeviceTree
 from ..pool_diff import ANY_NODE
 from ..resources import get_pool_allocated_bytes
+from ..topology import format_cpu_id, format_cpu_ids
 from ..utils import get_instance_id_from_name, get_instance_status, resolve_instance
 
 
@@ -168,34 +169,34 @@ def display_baseline_info(tree: GlobalDeviceTree, verbose: bool = False):
     # it carries no host-reserved list worth a line.
     if hardware.cpus.host_reserved:
         click.echo(
-            f"    Host Reserved:   {len(hardware.cpus.host_reserved)} cpus: {hardware.cpus.host_reserved}"
+            f"    Host Reserved:   {len(hardware.cpus.host_reserved)} cpus: {format_cpu_ids(hardware.cpus.host_reserved)}"
         )
     if hardware.cpus.available_free is not None:
         click.echo(
-            f"    Pool CPUs:       {len(hardware.cpus.available)} cpus: {hardware.cpus.available}"
+            f"    Pool CPUs:       {len(hardware.cpus.available)} cpus: {format_cpu_ids(hardware.cpus.available)}"
         )
         click.echo(
-            f"    Available CPUs:  {len(hardware.cpus.available_free)} cpus: {hardware.cpus.available_free}"
+            f"    Available CPUs:  {len(hardware.cpus.available_free)} cpus: {format_cpu_ids(hardware.cpus.available_free)}"
         )
     else:
         click.echo(
-            f"    Available:       {len(hardware.cpus.available)} cpus: {hardware.cpus.available}"
+            f"    Available:       {len(hardware.cpus.available)} cpus: {format_cpu_ids(hardware.cpus.available)}"
         )
     if hardware.cpus.unclaimed:
         click.echo(
-            f"    Unclaimed CPUs:  {len(hardware.cpus.unclaimed)} cpus: {hardware.cpus.unclaimed}"
+            f"    Unclaimed CPUs:  {len(hardware.cpus.unclaimed)} cpus: {format_cpu_ids(hardware.cpus.unclaimed)}"
             " (never booted by the host, always in the pool)"
         )
     for kind in sorted(set(hardware.cpus.kinds.values())):
         of_kind = sorted(cpu for cpu, k in hardware.cpus.kinds.items() if k == kind)
-        click.echo(f"    Kind {kind}:          {len(of_kind)} cpus: {of_kind}"
+        click.echo(f"    Kind {kind}:          {len(of_kind)} cpus: {format_cpu_ids(of_kind)}"
                    + (" (the host's)" if kind == 0 else ""))
 
     if verbose and hardware.cpus.topology:
         click.echo("\n    Topology:")
         for cpu_id, topo in sorted(hardware.cpus.topology.items()):
             click.echo(
-                f"      CPU {cpu_id}: NUMA {topo.numa_node}, Socket {topo.socket_id}, Core {topo.core_id}, Thread {topo.thread_id}"
+                f"      CPU {format_cpu_id(cpu_id)}: NUMA {topo.numa_node}, Socket {topo.socket_id}, Core {topo.core_id}, Thread {topo.thread_id}"
             )
 
     # Memory Information
@@ -243,7 +244,7 @@ def display_baseline_info(tree: GlobalDeviceTree, verbose: bool = False):
             mem_gb = numa_node.memory_size / (1024**3)
             click.echo(f"    Node {node_id}:")
             click.echo(f"      Memory:        {mem_gb:.2f} GB (base: 0x{numa_node.memory_base:x})")
-            click.echo(f"      CPUs:          {numa_node.cpus}")
+            click.echo(f"      CPUs:          {format_cpu_ids(numa_node.cpus)}")
             click.echo(f"      Type:          {numa_node.memory_type}")
             if verbose and numa_node.distance_matrix:
                 click.echo("      Distance:")

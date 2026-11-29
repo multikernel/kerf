@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from ..models import GlobalDeviceTree, ValidationResult, ResourceUsage
 from ..resources import chunk_containing, get_pool_chunks_from_iomem
+from ..topology import format_cpu_id, format_cpu_ids
 
 
 class MultikernelValidator:
@@ -298,8 +299,8 @@ class MultikernelValidator:
             error_msg = self._format_error_with_context(
                 error_type="CPU allocation error",
                 instance_name=instance.name,
-                problem=f"CPU {cpu} does not exist in hardware inventory",
-                current_state=f"Hardware has CPUs {known}",
+                problem=f"CPU {format_cpu_id(cpu)} does not exist in hardware inventory",
+                current_state=f"Hardware has CPUs {format_cpu_ids(known)}",
                 suggestion="Use a CPU from the hardware inventory",
                 alternative="Check hardware inventory configuration",
             )
@@ -312,9 +313,9 @@ class MultikernelValidator:
             error_msg = self._format_error_with_context(
                 error_type="CPU allocation error",
                 instance_name=instance.name,
-                problem=f"CPUs {sorted(reserved_cpus)} are reserved for host kernel",
-                current_state=f"Host reserved CPUs: {sorted(host_reserved)}",
-                suggestion=f"Use available CPUs: {available_cpus}",
+                problem=f"CPUs {format_cpu_ids(sorted(reserved_cpus))} are reserved for host kernel",
+                current_state=f"Host reserved CPUs: {format_cpu_ids(sorted(host_reserved))}",
+                suggestion=f"Use available CPUs: {format_cpu_ids(available_cpus)}",
                 alternative="Modify host-reserved CPU configuration",
             )
             self.errors.append(error_msg)
@@ -322,7 +323,7 @@ class MultikernelValidator:
         kinds = {cpus.kinds[cpu] for cpu in instance_cpus if cpu in cpus.kinds}
         if len(kinds) > 1:
             by_kind = "; ".join(
-                f"kind {kind}: {sorted(cpu for cpu in instance_cpus if cpus.kinds.get(cpu) == kind)}"
+                f"kind {kind}: " + format_cpu_ids(sorted(cpu for cpu in instance_cpus if cpus.kinds.get(cpu) == kind))
                 for kind in sorted(kinds)
             )
             error_msg = self._format_error_with_context(
@@ -346,7 +347,7 @@ class MultikernelValidator:
                     error_type="CPU allocation conflict",
                     instance_name=instance.name,
                     problem=f"CPU overlap with instance '{other_name}'",
-                    current_state=f"Both instances use CPUs: {sorted(overlap)}",
+                    current_state=f"Both instances use CPUs: {format_cpu_ids(sorted(overlap))}",
                     suggestion=f"Assign different CPUs to {instance.name} or {other_name}",
                     alternative="Use CPU ranges instead of individual CPUs",
                 )
@@ -355,7 +356,8 @@ class MultikernelValidator:
                 available_cpus = set(cpus.available) - instance_cpus - other_cpus
                 if available_cpus:
                     self.suggestions.append(
-                        f"Consider using available CPUs: {sorted(list(available_cpus)[:len(overlap)])}"
+                        "Consider using available CPUs: "
+                        + format_cpu_ids(sorted(list(available_cpus)[:len(overlap)]))
                     )
 
     def _validate_memory_allocation(self, instance, tree: GlobalDeviceTree):
@@ -594,7 +596,7 @@ class MultikernelValidator:
 
                 if cpu_numa_node is not None and cpu_numa_node not in resources.numa_nodes:
                     self.warnings.append(
-                        f"Instance {instance.name}: CPU {cpu} is in NUMA node {cpu_numa_node}, "
+                        f"Instance {instance.name}: CPU {format_cpu_id(cpu)} is in NUMA node {cpu_numa_node}, "
                         f"but instance is configured for NUMA nodes {resources.numa_nodes}. "
                         f"This may cause performance issues due to remote memory access."
                     )
