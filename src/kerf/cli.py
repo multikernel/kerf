@@ -27,6 +27,7 @@ from .kill.main import kill_cmd
 from .unload.main import unload
 from .delete.main import delete
 from .show.main import show
+from .cpus.main import cpus
 from .dump.main import dump
 from .console.main import console
 from .sign.main import sign
@@ -53,6 +54,7 @@ main.add_command(kill_cmd)
 main.add_command(unload)
 main.add_command(delete)
 main.add_command(show)
+main.add_command(cpus)
 main.add_command(dump)
 main.add_command(console)
 main.add_command(sign)

@@ -182,6 +182,9 @@ kerf exec -u nobody web-server id
 kerf show
 kerf show web-server
 
+# List the CPUs with the physical IDs that --cpus takes, and who holds each
+kerf cpus
+
 # Dump the device tree the kernel holds: DTB to replay, --dts to read
 kerf dump -o host.dtb
 kerf dump web-server -o web.dtb
@@ -367,6 +370,9 @@ pip install -e .
 # Test the installation
 kerf --help
 kerf init --help
+
+# Find the physical IDs of the CPUs to hand over
+kerf cpus
 
 # Carve a pool out of the host: 7 CPUs (by APIC ID) and 1GB on their NUMA node
 sudo kerf init --cpus=128-134 --memory=1GB --report
