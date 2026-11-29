@@ -29,7 +29,7 @@ import copy
 from typing import Optional, List, Tuple
 import click
 
-from ..create.main import parse_cpu_spec, parse_memory_spec
+from ..create.main import expand_cpu_ranges, parse_cpu_ranges, parse_memory_spec
 from ..dtc.parser import DeviceTreeParser
 from ..exceptions import KernelInterfaceError, ParseError, ResourceError, ValidationError
 from ..init.main import spec_is_empty
@@ -38,9 +38,11 @@ from ..resources import (
     find_free_range_from_iomem,
     get_memory_granule,
     get_instance_regions_from_iomem,
+    known_cpu_ids,
     validate_cpu_allocation,
 )
 from ..runtime import DeviceTreeManager
+from ..topology import format_cpu_id, format_cpu_ids
 from ..utils import get_instance_id_from_name
 
 
@@ -179,10 +181,10 @@ def update(
             click.echo(f"Error: Instance '{name}' does not exist", err=True)
             sys.exit(1)
 
-        cpu_list = None
+        cpu_ranges = None
         if cpus:
             try:
-                cpu_list = parse_cpu_spec(cpus)
+                cpu_ranges = parse_cpu_ranges(cpus)
             except ValueError as e:
                 click.echo(f"Error: Invalid CPU specification '{cpus}': {e}", err=True)
                 sys.exit(2)
@@ -232,7 +234,9 @@ def update(
             modified = copy.deepcopy(current)
             modified.instances[instance_node_name] = copy.deepcopy(existing_instance)
 
-            if cpu_list is not None:
+            cpu_list = None
+            if cpu_ranges is not None:
+                cpu_list = expand_cpu_ranges(cpu_ranges, known_cpu_ids(modified))
                 current_cpus = set(existing_instance.resources.cpus)
                 requested_cpus = set(cpu_list)
                 new_cpus = requested_cpus - current_cpus
@@ -257,8 +261,8 @@ def update(
                 old_instance, new_instance = update_instance_operation(current)
 
                 click.echo(f"✓ Validation passed for updating instance '{name}'")
-                if cpu_list is not None:
-                    click.echo(f"  CPUs: {', '.join(map(str, new_instance.resources.cpus))}")
+                if cpu_ranges is not None:
+                    click.echo(f"  CPUs: {', '.join(map(format_cpu_id, new_instance.resources.cpus))}")
                 if memory_bytes is not None:
                     click.echo(f"  Memory: {memory}")
 
@@ -281,8 +285,8 @@ def update(
             if debug:
                 current = manager.read_baseline()
                 old_instance, new_instance = update_instance_operation(current)
-                click.echo(f"\nDebug: Old instance: CPUs={old_instance.resources.cpus}, Devices={old_instance.resources.devices}")
-                click.echo(f"Debug: New instance: CPUs={new_instance.resources.cpus}, Devices={new_instance.resources.devices}")
+                click.echo(f"\nDebug: Old instance: CPUs={format_cpu_ids(old_instance.resources.cpus)}, Devices={old_instance.resources.devices}")
+                click.echo(f"Debug: New instance: CPUs={format_cpu_ids(new_instance.resources.cpus)}, Devices={new_instance.resources.devices}")
                 dump_overlay_for_debug(manager, name, old_instance, new_instance, pci_ids=pci_ids)
 
             def apply_update_operation(current):
@@ -303,7 +307,7 @@ def update(
                 current = manager.read_baseline()
                 _, new_instance = update_instance_operation(current)
                 click.echo(f"  Instance ID: {new_instance.id}")
-                click.echo(f"  CPUs: {', '.join(map(str, new_instance.resources.cpus))}")
+                click.echo(f"  CPUs: {', '.join(map(format_cpu_id, new_instance.resources.cpus))}")
                 click.echo(f"  Memory: {new_instance.resources.memory_bytes} bytes")
         except ResourceError as e:
             click.echo(f"Error: Resource allocation failed: {e}", err=True)

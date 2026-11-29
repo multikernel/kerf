@@ -50,6 +50,12 @@ def boot_cpu_is_zero(monkeypatch):
     monkeypatch.setattr(init_main, "get_boot_cpu_from_system", lambda: 0)
 
 
+@pytest.fixture(autouse=True)
+def on_x86(monkeypatch):
+    """Physical CPU IDs are written per architecture; a test of another one asks for it."""
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+
+
 @pytest.fixture
 def sample_hardware():
     """Create sample hardware inventory for testing."""

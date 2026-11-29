@@ -60,6 +60,11 @@ def format_cpu_id(cpu: int) -> str:
     return str(cpu)
 
 
+def format_cpu_ids(cpus: Iterable[int]) -> str:
+    """Write a list of physical CPU IDs, in the order given."""
+    return "[" + ", ".join(format_cpu_id(cpu) for cpu in cpus) + "]"
+
+
 def _parse_cpulist(text: str) -> List[int]:
     """Expand a sysfs cpulist ("0-3,8") into logical CPU numbers."""
     cpus: List[int] = []

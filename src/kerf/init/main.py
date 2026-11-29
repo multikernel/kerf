@@ -37,7 +37,7 @@ except ImportError:
     pyudev = None
 
 from ..baseline import BaselineManager
-from ..create.main import parse_cpu_spec, parse_device_list, parse_memory_spec
+from ..create.main import expand_cpu_ranges, parse_cpu_ranges, parse_device_list, parse_memory_spec
 from ..dtc.parser import DeviceTreeParser, is_dts_text
 from ..dtc.reporter import ValidationReporter
 from ..dtc.validator import MultikernelValidator
@@ -54,7 +54,14 @@ from ..pool_diff import ANY_NODE, PoolDiff, compute_pool_diff
 from ..devices import check_label, default_label, is_partition, pci_node_name, split_name
 from ..resources import get_busy_chunks_from_iomem, get_park_chunks_from_iomem
 from ..runtime import DeviceTreeManager
-from ..topology import cpu_id_name, cpu_numa_nodes, logical_to_physical, node_for_cpus
+from ..topology import (
+    cpu_id_name,
+    cpu_numa_nodes,
+    format_cpu_id,
+    format_cpu_ids,
+    logical_to_physical,
+    node_for_cpus,
+)
 
 
 MULTIKERNEL_MOUNT_POINT = "/sys/fs/multikernel"
@@ -377,7 +384,7 @@ def spec_is_empty(spec: str, option: str, synonyms: Tuple[str, ...] = ()) -> boo
     return True
 
 
-def parse_cpu_request(spec: str) -> List[int]:
+def parse_cpu_request(spec: str) -> List[Tuple[int, int]]:
     """
     Parse the pool CPU request, where "none" asks for no pool CPUs.
 
@@ -385,7 +392,7 @@ def parse_cpu_request(spec: str) -> List[int]:
         spec: APIC ID specification, or "none"
 
     Returns:
-        The requested APIC IDs, empty for "none"
+        The requested ranges of APIC IDs, empty for "none"
 
     Raises:
         ValueError: If the specification is malformed
@@ -393,7 +400,7 @@ def parse_cpu_request(spec: str) -> List[int]:
     if spec_is_empty(spec, "--cpus"):
         return []
     try:
-        return parse_cpu_spec(spec)
+        return parse_cpu_ranges(spec)
     except ValueError as e:
         raise ValueError(f"Invalid CPU specification '{spec}': {e}") from e
 
@@ -499,7 +506,9 @@ def _cpu_ranges(cpus: List[int]) -> str:
             parts[-1][1] = cpu
         else:
             parts.append([cpu, cpu])
-    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in parts)
+    return ",".join(
+        format_cpu_id(a) if a == b else f"{format_cpu_id(a)}-{format_cpu_id(b)}" for a, b in parts
+    )
 
 
 def pick_memory_node(cpu_list: List[int],
@@ -606,7 +615,7 @@ def build_baseline_from_cmdline(
         ValueError: If the CPU or memory specification is invalid
         KernelInterfaceError: If the system topology cannot be read
     """
-    cpu_list = sorted(set(parse_cpu_request(cpus)) | set(unclaimed or ()))
+    cpu_ranges = parse_cpu_request(cpus)
 
     # Silence about memory would otherwise read as "give it all back".
     if not memory:
@@ -624,12 +633,13 @@ def build_baseline_from_cmdline(
     # The host stops listing a CPU in /proc/cpuinfo once the pool takes it,
     # so a re-init has to count the pool's own CPUs as valid.
     valid_apic_ids = valid_apic_ids | set(pool_cpus or ())
+    cpu_list = sorted(set(expand_cpu_ranges(cpu_ranges, valid_apic_ids)) | set(unclaimed or ()))
 
     invalid_cpus = set(cpu_list) - valid_apic_ids
     if invalid_cpus:
         raise ValueError(
-            f"Invalid {cpu_id_name()}(s) specified: {sorted(invalid_cpus)}. "
-            f"Valid {cpu_id_name()}s on this system: {sorted(valid_apic_ids)}. "
+            f"Invalid {cpu_id_name()}(s) specified: {format_cpu_ids(sorted(invalid_cpus))}. "
+            f"Valid {cpu_id_name()}s on this system: {format_cpu_ids(sorted(valid_apic_ids))}. "
             "'kerf cpus' lists them."
         )
 
@@ -637,7 +647,7 @@ def build_baseline_from_cmdline(
     # Host reserved are all valid APIC IDs not in the available list
     boot_cpu = get_boot_cpu_from_system()
     if boot_cpu in cpu_list:
-        click.echo(f"Warning: {cpu_id_name()} {boot_cpu} is the host's boot CPU and stays with the host.", err=True)
+        click.echo(f"Warning: {cpu_id_name()} {format_cpu_id(boot_cpu)} is the host's boot CPU and stays with the host.", err=True)
         cpu_list = [cpu for cpu in cpu_list if cpu != boot_cpu]
     host_reserved_cpus = sorted(valid_apic_ids - set(cpu_list))
 
@@ -648,9 +658,9 @@ def build_baseline_from_cmdline(
     total_bytes = sum(requested.values())
     if verbose:
         click.echo(f"Parsed {cpu_id_name()} specification: {cpus}")
-        click.echo(f"  Valid {cpu_id_name()}s on system: {sorted(valid_apic_ids)}")
-        click.echo(f"  Host-reserved {cpu_id_name()}s: {host_reserved_cpus}")
-        click.echo(f"  Available {cpu_id_name()}s: {cpu_list}")
+        click.echo(f"  Valid {cpu_id_name()}s on system: {format_cpu_ids(sorted(valid_apic_ids))}")
+        click.echo(f"  Host-reserved {cpu_id_name()}s: {format_cpu_ids(host_reserved_cpus)}")
+        click.echo(f"  Available {cpu_id_name()}s: {format_cpu_ids(cpu_list)}")
         click.echo("Requested pool memory:")
         for node, size in sorted(requested.items()):
             click.echo(f"  node {node}: {size} bytes ({size / (1024**3):.2f} GB)")
@@ -829,8 +839,8 @@ def _print_diff(diff: PoolDiff) -> None:
         if items:
             click.echo(f"  {label}: {', '.join(str(i) for i in items)}")
 
-    line("CPUs to pool", diff.cpus_to_pool)
-    line("CPUs to host", diff.cpus_to_host)
+    line("CPUs to pool", [format_cpu_id(cpu) for cpu in diff.cpus_to_pool])
+    line("CPUs to host", [format_cpu_id(cpu) for cpu in diff.cpus_to_host])
     line("Memory to pool", [
         f"{size >> 20} MB" + ("" if node == ANY_NODE else f" on node {node}")
         for node, size in diff.memory_to_pool
@@ -964,7 +974,7 @@ def _dump_baseline_dts(baseline_mgr: BaselineManager, tree: GlobalDeviceTree) ->
 @click.command()
 @click.pass_context
 @click.option('--input', '-i', help='Baseline DTB to replay, as written by "kerf dump". Mutually exclusive with --cpus, --memory and --devices.')
-@click.option('--cpus', '-c', help='Physical CPU IDs for baseline, the APIC ID on x86 or the MPIDR on arm64 (e.g., "128-134" or "128,130,132"), or "none" for no pool CPUs. Not logical CPU numbers. Mutually exclusive with --input.')
+@click.option('--cpus', '-c', help='Physical CPU IDs for baseline, the APIC ID on x86 or the MPIDR on arm64 (e.g., "128-134", "128,130,132" or "0x100-0x103"), or "none" for no pool CPUs. Not logical CPU numbers; "kerf cpus" lists them. A range takes the CPUs that exist in it. Mutually exclusive with --input.')
 @click.option('--memory', '-m', help='Pool memory: SIZE (e.g. "2GB") on the node of the requested CPUs, per-node "8GB@0,8GB@1", or "none" for no pool memory. Required with --cpus, mutually exclusive with --input.')
 @click.option('--devices', '-d', help='Host device names or PCI addresses to pool, each with an optional "=name" every kernel names the device by (comma-separated, e.g. "nvme0n1,enP1s1f1,0000:4f:01.0=nvme1"), or "none" for no devices. By default an NVMe keeps its controller name and a network device keeps its interface name. Mutually exclusive with --input.')
 @click.option('--dry-run', is_flag=True, help='Report the plan without applying it. Still reads the pool from the kernel, so it needs root.')

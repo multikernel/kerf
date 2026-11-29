@@ -24,7 +24,7 @@ import copy
 import sys
 import traceback
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterable, List, Optional, Tuple
 import click
 
 from ..runtime import DeviceTreeManager
@@ -33,18 +33,27 @@ from ..models import Instance, InstanceResources
 from ..resources import (
     validate_cpu_allocation,
     get_available_cpus,
+    known_cpu_ids,
 )
 from ..exceptions import ValidationError, KernelInterfaceError, ResourceError, ParseError
-from ..topology import cpu_id_name
+from ..topology import cpu_id_name, format_cpu_id
 
 
-def parse_cpu_spec(cpu_spec: str) -> List[int]:
+def parse_cpu_id(text: str) -> int:
+    """Parse one physical CPU ID, decimal or 0x-prefixed hex."""
+    text = text.strip()
+    if text.lower().startswith("0x"):
+        return int(text, 16)
+    return int(text)
+
+
+def parse_cpu_ranges(cpu_spec: str) -> List[Tuple[int, int]]:
     """
-    Parse CPU specification string into explicit CPU IDs.
+    Parse a CPU specification into the ranges it spells.
 
     Supports formats:
-    - "4" (single CPU ID 4)
-    - "4-7" (range of CPUs: 4, 5, 6, 7)
+    - "4" or "0x100" (single CPU ID)
+    - "4-7" or "0x100-0x103" (range of CPUs)
     - "4,5,6,7" (comma-separated list)
     - "4-7,10-12" (mixed ranges and lists)
 
@@ -52,42 +61,53 @@ def parse_cpu_spec(cpu_spec: str) -> List[int]:
         cpu_spec: CPU specification string
 
     Returns:
-        List of explicit CPU IDs (sorted)
+        (first, last) per entry, a single CPU being a range of one
 
     Raises:
         ValueError: If specification is invalid
     """
-    cpu_spec = cpu_spec.strip()
-
-    # Explicit CPU specification
-    cpus = set()
-
-    # Split by comma
-    parts = [p.strip() for p in cpu_spec.split(",")]
-
-    for part in parts:
+    ranges = []
+    for part in cpu_spec.strip().split(","):
+        part = part.strip()
         if "-" in part:
-            # Range format: "4-7"
             try:
-                start, end = part.split("-", 1)
-                start = int(start.strip())
-                end = int(end.strip())
+                first, last = part.split("-", 1)
+                start, end = parse_cpu_id(first), parse_cpu_id(last)
                 if start > end:
                     raise ValueError(f"Invalid CPU range: {start} > {end}")
-                cpus.update(range(start, end + 1))
             except ValueError as e:
                 raise ValueError(f"Invalid CPU range format '{part}': {e}") from e
+            ranges.append((start, end))
         else:
-            # Single CPU
             try:
-                cpus.add(int(part.strip()))
+                cpu = parse_cpu_id(part)
             except ValueError as e:
                 raise ValueError(f"Invalid CPU ID '{part}': {e}") from e
+            ranges.append((cpu, cpu))
+    return ranges
 
-    if not cpus:
-        raise ValueError("CPU specification must include at least one CPU")
 
-    return sorted(list(cpus))
+def expand_cpu_ranges(ranges: Iterable[Tuple[int, int]], known: Iterable[int]) -> List[int]:
+    """
+    List the CPUs that ranges of physical IDs select.
+
+    Physical IDs are sparse, MPIDRs with gaps of whole affinity levels, so
+    a range selects the CPUs that exist between its ends rather than every
+    number. The ends are kept even if unknown, for validation to name them.
+
+    Args:
+        ranges: (first, last) pairs from parse_cpu_ranges()
+        known: Physical IDs of the CPUs that exist
+
+    Returns:
+        The selected CPU IDs, sorted
+    """
+    known = set(known)
+    cpus = set()
+    for start, end in ranges:
+        cpus.update((start, end))
+        cpus.update(cpu for cpu in known if start < cpu < end)
+    return sorted(cpus)
 
 
 def _find_consecutive_cpus(cpu_list: List[int], count: int) -> Optional[List[int]]:
@@ -366,7 +386,8 @@ def dump_overlay_for_debug(
     "--cpus",
     "-c",
     help='Explicit CPU allocation by physical ID, the APIC ID on x86 or the MPIDR on arm64 '
-    '(e.g., "128", "128-134" for range, "128,130,132" for list), not logical CPU numbers. '
+    '(e.g., "128", "128-134" for range, "128,130,132" for list, "0x100-0x103" in hex), '
+    'not logical CPU numbers; "kerf cpus" lists them. A range takes the CPUs that exist in it. '
     'Mutually exclusive with --cpu-count',
 )
 @click.option(
@@ -565,7 +586,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             cpu_spec_value = cpu_count
         else:
             try:
-                cpu_spec_value = parse_cpu_spec(cpus)
+                cpu_spec_value = parse_cpu_ranges(cpus)
             except ValueError as e:
                 click.echo(f"Error: Invalid {cpu_id_name()} specification '{cpus}': {e}", err=True)
                 sys.exit(2)
@@ -643,8 +664,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                     numa_nodes=numa_node_list,
                 )
             else:
-                # Use explicitly specified CPUs
-                cpu_list = cpu_spec_value  # cpu_spec_value is List[int]
+                cpu_list = expand_cpu_ranges(cpu_spec_value, known_cpu_ids(modified))
 
             # Validate CPU allocation (against baseline and existing instances)
             validate_cpu_allocation(modified, cpu_list)
@@ -691,10 +711,10 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
                 click.echo(f"✓ Validation passed for instance '{name}'")
                 if is_count:
-                    cpus_str = ", ".join(map(str, instance.resources.cpus))
+                    cpus_str = ", ".join(map(format_cpu_id, instance.resources.cpus))
                     click.echo(f"  CPUs: {cpu_spec_value} CPUs auto-allocated: {cpus_str}")
                 else:
-                    click.echo(f"  CPUs: {', '.join(map(str, instance.resources.cpus))}")
+                    click.echo(f"  CPUs: {', '.join(map(format_cpu_id, instance.resources.cpus))}")
                 if instance.resources.cpu_affinity:
                     click.echo(f"  CPU Affinity: {instance.resources.cpu_affinity}")
                 if instance.resources.numa_nodes:
@@ -734,7 +754,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             if verbose:
                 instance = manager.read_instance(name)
                 click.echo(f"  Instance ID: {instance.id}")
-                click.echo(f"  CPUs: {', '.join(map(str, instance.resources.cpus))}")
+                click.echo(f"  CPUs: {', '.join(map(format_cpu_id, instance.resources.cpus))}")
                 if instance.resources.cpu_affinity:
                     click.echo(f"  CPU Affinity: {instance.resources.cpu_affinity}")
                 if instance.resources.numa_nodes:
