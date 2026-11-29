@@ -629,7 +629,8 @@ def build_baseline_from_cmdline(
     if invalid_cpus:
         raise ValueError(
             f"Invalid {cpu_id_name()}(s) specified: {sorted(invalid_cpus)}. "
-            f"Valid {cpu_id_name()}s on this system: {sorted(valid_apic_ids)}"
+            f"Valid {cpu_id_name()}s on this system: {sorted(valid_apic_ids)}. "
+            "'kerf cpus' lists them."
         )
 
     total_cpus = len(valid_apic_ids)

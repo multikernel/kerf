@@ -52,6 +52,14 @@ def cpu_id_name() -> str:
     return "APIC ID"
 
 
+def format_cpu_id(cpu: int) -> str:
+    """Write a physical CPU ID the way its architecture does."""
+    # An MPIDR packs one affinity level per byte, which only hex shows.
+    if cpu_id_name() == "MPIDR":
+        return hex(cpu)
+    return str(cpu)
+
+
 def _parse_cpulist(text: str) -> List[int]:
     """Expand a sysfs cpulist ("0-3,8") into logical CPU numbers."""
     cpus: List[int] = []
