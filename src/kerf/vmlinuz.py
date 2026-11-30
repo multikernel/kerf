@@ -23,10 +23,10 @@ scripts/extract-vmlinux relies on.
 """
 
 import bz2
+import importlib
 import lzma
 import os
 import struct
-import subprocess
 import zlib
 
 from .exceptions import KerfError
@@ -45,6 +45,10 @@ BZIMAGE_VERSION = 0x206
 BZIMAGE_PAYLOAD_OFFSET = 0x248
 BZIMAGE_PAYLOAD_LENGTH = 0x24C
 BZIMAGE_HEADER_SIZE = 0x250
+
+LZ4_LEGACY_MAGIC = b"\x02\x21\x4c\x18"
+# A legacy LZ4 block holds at most this much data
+LZ4_LEGACY_BLOCK_SIZE = 8 << 20
 
 
 def is_bzimage(data: bytes) -> bool:
@@ -68,36 +72,55 @@ def _bunzip2(payload: bytes) -> bytes:
     return bz2.BZ2Decompressor().decompress(payload)
 
 
-def _decompress_cli(argv: list, payload: bytes) -> bytes:
+def _codec(module: str):
+    """Import a compression library that only some kernels need."""
     try:
-        proc = subprocess.run(
-            argv, input=payload, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, check=False,
-        )
-    except FileNotFoundError:
+        return importlib.import_module(module)
+    except ImportError:
         raise VmlinuzError(
-            f"'{argv[0]}' binary not found, required to decompress this kernel"
+            f"the Python module '{module.partition('.')[0]}' is required to decompress this kernel"
         ) from None
-    # The CLI tools complain about data trailing the compressed stream
-    # (relocations, appended size), but still emit the decoded output
-    if not proc.stdout:
-        raise VmlinuzError(f"{argv[0]} failed to decompress kernel payload")
-    return proc.stdout
+
+
+# The decompressors stop at the end of the compressed stream, which the
+# kernel build follows with the size of the vmlinux
 
 
 def _unzstd(payload: bytes) -> bytes:
-    try:
-        import zstandard
-    except ImportError:
-        return _decompress_cli(["zstd", "-d", "-c"], payload)
+    zstandard = _codec("zstandard")
     try:
         return zstandard.ZstdDecompressor().decompressobj().decompress(payload)
     except zstandard.ZstdError as e:
         raise VmlinuzError(f"kernel payload decompression failed: {e}") from e
 
 
-def _unlz4(payload: bytes) -> bytes:
-    return _decompress_cli(["lz4", "-d", "-c"], payload)
+def _unlz4_legacy(payload: bytes) -> bytes:
+    """Decompress the legacy LZ4 format, the one the kernel build uses (lz4 -l)."""
+    block = _codec("lz4.block")
+    vmlinux = []
+    offset = len(LZ4_LEGACY_MAGIC)
+    while offset + 4 <= len(payload):
+        size = struct.unpack_from("<I", payload, offset)[0]
+        offset += 4
+        # The appended vmlinux size reads as a block that the payload has no room for.
+        if not 0 < size <= len(payload) - offset:
+            break
+        try:
+            vmlinux.append(block.decompress(
+                payload[offset:offset + size], uncompressed_size=LZ4_LEGACY_BLOCK_SIZE
+            ))
+        except block.LZ4BlockError as e:
+            raise VmlinuzError(f"kernel payload decompression failed: {e}") from e
+        offset += size
+    return b"".join(vmlinux)
+
+
+def _unlz4_frame(payload: bytes) -> bytes:
+    frame = _codec("lz4.frame")
+    try:
+        return frame.LZ4FrameDecompressor().decompress(payload)
+    except RuntimeError as e:
+        raise VmlinuzError(f"kernel payload decompression failed: {e}") from e
 
 
 _DECOMPRESSORS = [
@@ -105,8 +128,8 @@ _DECOMPRESSORS = [
     (b"\xfd7zXZ\x00", "xz", _unxz),
     (b"BZh", "bzip2", _bunzip2),
     (b"\x28\xb5\x2f\xfd", "zstd", _unzstd),
-    (b"\x02\x21\x4c\x18", "lz4", _unlz4),
-    (b"\x04\x22\x4d\x18", "lz4", _unlz4),
+    (LZ4_LEGACY_MAGIC, "lz4", _unlz4_legacy),
+    (b"\x04\x22\x4d\x18", "lz4", _unlz4_frame),
     (b"\x5d\x00", "lzma", _unlzma),
 ]
 

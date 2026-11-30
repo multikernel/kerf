@@ -335,6 +335,8 @@ The kernel exposes a filesystem interface (mounted at `/sys/fs/multikernel/`) th
 python = "^3.8"
 pylibfdt = "^1.7.0"      # Device tree parsing (from dtc project)
 cryptography = ">=3.1"   # Signing spawn kernels (kerf sign)
+zstandard = ">=0.15"     # Unpacking zstd compressed kernels
+lz4 = ">=3.0"            # Unpacking LZ4 compressed kernels
 ```
 
 ### Installation
