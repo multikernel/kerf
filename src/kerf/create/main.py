@@ -119,123 +119,15 @@ def _find_consecutive_cpus(cpu_list: List[int], count: int) -> Optional[List[int
     return None
 
 
-def _allocate_compact(
-    tree, available: List[int], count: int, numa_nodes: Optional[List[int]]
-) -> List[int]:
-    """Allocate CPUs with compact affinity policy."""
-    if numa_nodes and tree.hardware.topology and tree.hardware.topology.numa_nodes:
-        for numa_node_id in numa_nodes:
-            numa_cpus = [
-                cpu
-                for cpu in available
-                if tree.hardware.topology.get_numa_node_for_cpu(cpu) == numa_node_id
-            ]
-            if len(numa_cpus) >= count:
-                consecutive = _find_consecutive_cpus(numa_cpus, count)
-                if consecutive:
-                    return sorted(consecutive)
-                return sorted(numa_cpus[:count])
-
-    consecutive = _find_consecutive_cpus(available, count)
-    if consecutive:
-        return consecutive
-    return available[:count]
-
-
-def _allocate_spread(
-    tree, available: List[int], count: int, numa_nodes: Optional[List[int]]
-) -> List[int]:
-    """Allocate CPUs with spread affinity policy."""
-    if numa_nodes and tree.hardware.topology and tree.hardware.topology.numa_nodes:
-        numa_cpu_lists = {}
-        for numa_node_id in numa_nodes:
-            numa_cpus = [
-                cpu
-                for cpu in available
-                if tree.hardware.topology.get_numa_node_for_cpu(cpu) == numa_node_id
-            ]
-            if numa_cpus:
-                numa_cpu_lists[numa_node_id] = sorted(numa_cpus)
-
-        if not numa_cpu_lists:
-            raise ResourceError(f"No available {cpu_id_name()}s in specified NUMA nodes: {numa_nodes}")
-
-        allocated = []
-        numa_indices = {node_id: 0 for node_id in numa_cpu_lists}
-
-        for i in range(count):
-            numa_idx = i % len(numa_cpu_lists)
-            numa_node_id = list(numa_cpu_lists.keys())[numa_idx]
-            cpu_list = numa_cpu_lists[numa_node_id]
-
-            if numa_indices[numa_node_id] < len(cpu_list):
-                allocated.append(cpu_list[numa_indices[numa_node_id]])
-                numa_indices[numa_node_id] += 1
-            else:
-                for next_numa_id, next_cpu_list in numa_cpu_lists.items():
-                    if numa_indices[next_numa_id] < len(next_cpu_list):
-                        allocated.append(next_cpu_list[numa_indices[next_numa_id]])
-                        numa_indices[next_numa_id] += 1
-                        break
-
-        return sorted(allocated)
-
-    if count == 1:
-        return [available[0]]
-
-    step = (len(available) - 1) / (count - 1) if count > 1 else 1
-    indices = [int(i * step) for i in range(count)]
-    return sorted([available[i] for i in indices])
-
-
-def _allocate_local(
-    tree, available: List[int], count: int, numa_nodes: Optional[List[int]]
-) -> List[int]:
-    """Allocate CPUs with local affinity policy."""
-    if not tree.hardware.topology or not tree.hardware.topology.numa_nodes:
-        raise ResourceError(
-            "CPU affinity 'local' requires NUMA topology information. "
-            "Use 'compact' or 'spread' instead, or specify NUMA topology in baseline."
-        )
-
-    if numa_nodes and len(numa_nodes) > 0:
-        numa_node_id = numa_nodes[0]
-        numa_cpus = [
-            cpu
-            for cpu in available
-            if tree.hardware.topology.get_numa_node_for_cpu(cpu) == numa_node_id
-        ]
-        if len(numa_cpus) >= count:
-            return sorted(numa_cpus[:count])
-        raise ResourceError(
-            f"Not enough {cpu_id_name()}s in NUMA node {numa_node_id}: "
-            f"requested {count}, but only {len(numa_cpus)} available"
-        )
-
-    for numa_node_id in tree.hardware.topology.numa_nodes:
-        numa_cpus = [
-            cpu
-            for cpu in available
-            if tree.hardware.topology.get_numa_node_for_cpu(cpu) == numa_node_id
-        ]
-        if len(numa_cpus) >= count:
-            return sorted(numa_cpus[:count])
-
-    raise ResourceError(f"No single NUMA node has {count} available {cpu_id_name()}s for 'local' affinity")
-
-
-def allocate_cpus_from_pool(
-    tree, count: int, cpu_affinity: str = "compact", numa_nodes: Optional[List[int]] = None
-) -> List[int]:
+def allocate_cpus_from_pool(tree, count: int) -> List[int]:
     """
-    Allocate specified number of CPUs from available pool with topology awareness.
+    Allocate specified number of CPUs from available pool.
+
+    Prefers a run of consecutive IDs, which are usually neighbours.
 
     Args:
         tree: GlobalDeviceTree to analyze
         count: Number of CPUs to allocate
-        cpu_affinity: CPU affinity policy - "compact", "spread", or "local"
-        numa_nodes: Preferred NUMA node IDs (optional). If specified, allocates
-                   CPUs only from these NUMA nodes
 
     Returns:
         List of allocated CPU IDs (sorted)
@@ -243,35 +135,15 @@ def allocate_cpus_from_pool(
     Raises:
         ResourceError: If not enough CPUs available
     """
-    available = sorted(list(get_available_cpus(tree)))
-
-    # Filter by NUMA nodes if specified
-    if numa_nodes and tree.hardware.topology and tree.hardware.topology.numa_nodes:
-        numa_filtered = []
-        for cpu_id in available:
-            cpu_numa = tree.hardware.topology.get_numa_node_for_cpu(cpu_id)
-            if cpu_numa is not None and cpu_numa in numa_nodes:
-                numa_filtered.append(cpu_id)
-        available = numa_filtered
+    available = sorted(get_available_cpus(tree))
 
     if len(available) < count:
-        if numa_nodes:
-            raise ResourceError(
-                f"Not enough {cpu_id_name()}s available in NUMA nodes {numa_nodes}: "
-                f"requested {count}, but only {len(available)} available"
-            )
         raise ResourceError(
             f"Not enough {cpu_id_name()}s available: requested {count}, "
             f"but only {len(available)} available in pool"
         )
 
-    if cpu_affinity == "compact":
-        return _allocate_compact(tree, available, count, numa_nodes)
-    if cpu_affinity == "spread":
-        return _allocate_spread(tree, available, count, numa_nodes)
-    if cpu_affinity == "local":
-        return _allocate_local(tree, available, count, numa_nodes)
-    raise ValueError(f"Unknown CPU affinity policy: {cpu_affinity}")
+    return _find_consecutive_cpus(available, count) or available[:count]
 
 
 def parse_memory_spec(memory_spec: str) -> int:
@@ -397,24 +269,6 @@ def dump_overlay_for_debug(
     "Mutually exclusive with --cpus",
 )
 @click.option(
-    "--cpu-affinity",
-    type=click.Choice(["compact", "spread", "local"]),
-    default="compact",
-    help="CPU affinity policy: compact (same NUMA node, consecutive), "
-    "spread (across NUMA nodes), or local (co-locate with memory)",
-)
-@click.option(
-    "--numa-nodes",
-    help='Preferred NUMA node IDs (comma-separated, e.g., "0" or "0,1"). '
-    "CPUs allocated from these nodes only",
-)
-@click.option(
-    "--memory-policy",
-    type=click.Choice(["local", "interleave", "bind"]),
-    help="Memory allocation policy: local (same NUMA as CPUs), "
-    "interleave (across NUMA nodes), or bind (specific NUMA nodes)",
-)
-@click.option(
     "--memory", "-m", help='Memory allocation (e.g., "2GB", "2048MB", or bytes)'
 )
 @click.option(
@@ -447,9 +301,6 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     instance_id: Optional[int],
     cpus: Optional[str],
     cpu_count: Optional[int],
-    cpu_affinity: str,
-    numa_nodes: Optional[str],
-    memory_policy: Optional[str],
     memory: str,
     devices: Optional[str],
     input_path: Optional[str],
@@ -490,14 +341,6 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         kerf create web-server --cpu-count=4 --memory=2GB
 
         \b
-        # Create instance with topology-aware allocation (auto-allocated)
-        kerf create database --cpu-count=8 --memory=16GB --numa-nodes=0 --cpu-affinity=compact --memory-policy=local
-
-        \b
-        # Create instance with spread affinity across multiple NUMA nodes (auto-allocated)
-        kerf create compute --cpu-count=16 --memory=32GB --numa-nodes=0,1 --cpu-affinity=spread --memory-policy=interleave
-
-        \b
         # Validate without applying
         kerf create web-server --cpu-count=4 --memory=2GB --dry-run
 
@@ -524,8 +367,6 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                     ("--cpu-count", cpu_count),
                     ("--memory", memory),
                     ("--devices", devices),
-                    ("--numa-nodes", numa_nodes),
-                    ("--memory-policy", memory_policy),
                 )
                 if value is not None
             ]
@@ -601,18 +442,6 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         # Parse device list
         device_list = parse_device_list(devices)
 
-        # Parse NUMA nodes (if specified)
-        numa_node_list = None
-        if numa_nodes:
-            try:
-                numa_node_list = [int(n.strip()) for n in numa_nodes.split(",") if n.strip()]
-                if not numa_node_list:
-                    click.echo(f"Error: Invalid NUMA nodes specification '{numa_nodes}'", err=True)
-                    sys.exit(2)
-            except ValueError as e:
-                click.echo(f"Error: Invalid NUMA nodes specification '{numa_nodes}': {e}", err=True)
-                sys.exit(2)
-
         # Validate instance ID if specified
         if instance_id is not None:
             if instance_id < 1 or instance_id > 511:
@@ -656,13 +485,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
             # Allocate CPUs based on specification
             if is_count:
-                # Allocate CPUs automatically from available pool with topology awareness
-                cpu_list = allocate_cpus_from_pool(
-                    modified,
-                    cpu_spec_value,  # cpu_spec_value is int (count)
-                    cpu_affinity=cpu_affinity,
-                    numa_nodes=numa_node_list,
-                )
+                cpu_list = allocate_cpus_from_pool(modified, cpu_spec_value)
             else:
                 cpu_list = expand_cpu_ranges(cpu_spec_value, known_cpu_ids(modified))
 
@@ -676,15 +499,11 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                     raise ResourceError(f"Device '{ref}' is not in the pool")
                 device_nodes.append(node)
 
-            # Create instance resources with topology settings
             resources = InstanceResources(
                 cpus=cpu_list,
                 memory_base=0,
                 memory_bytes=memory_bytes,
                 devices=device_nodes,
-                numa_nodes=numa_node_list,
-                cpu_affinity=cpu_affinity,
-                memory_policy=memory_policy,
             )
 
             # Create instance
@@ -715,15 +534,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                     click.echo(f"  CPUs: {cpu_spec_value} CPUs auto-allocated: {cpus_str}")
                 else:
                     click.echo(f"  CPUs: {', '.join(map(format_cpu_id, instance.resources.cpus))}")
-                if instance.resources.cpu_affinity:
-                    click.echo(f"  CPU Affinity: {instance.resources.cpu_affinity}")
-                if instance.resources.numa_nodes:
-                    click.echo(
-                        f"  NUMA Nodes: {', '.join(map(str, instance.resources.numa_nodes))}"
-                    )
                 click.echo(f"  Memory: {memory}")
-                if instance.resources.memory_policy:
-                    click.echo(f"  Memory Policy: {instance.resources.memory_policy}")
                 if instance.resources.devices:
                     click.echo(f"  Devices: {', '.join(instance.resources.devices)}")
                 click.echo(f"  Instance ID: {instance.id}")
@@ -755,14 +566,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                 instance = manager.read_instance(name)
                 click.echo(f"  Instance ID: {instance.id}")
                 click.echo(f"  CPUs: {', '.join(map(format_cpu_id, instance.resources.cpus))}")
-                if instance.resources.cpu_affinity:
-                    click.echo(f"  CPU Affinity: {instance.resources.cpu_affinity}")
-                if instance.resources.numa_nodes:
-                    numa_str = ", ".join(map(str, instance.resources.numa_nodes))
-                    click.echo(f"  NUMA Nodes: {numa_str}")
                 click.echo(f"  Memory: {memory}")
-                if instance.resources.memory_policy:
-                    click.echo(f"  Memory Policy: {instance.resources.memory_policy}")
                 if instance.resources.devices:
                     click.echo(f"  Devices: {', '.join(instance.resources.devices)}")
         except ResourceError as e:
