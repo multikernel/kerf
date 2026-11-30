@@ -33,10 +33,8 @@ from ..models import (
     Instance,
     InstanceResources,
     MemoryAllocation,
-    NUMANode,
     OverlayInstanceData,
     PoolMemoryRegion,
-    TopologySection,
 )
 
 
@@ -140,7 +138,6 @@ class DeviceTreeParser:
                     total_bytes=0,
                     host_reserved_bytes=0,
                 ),
-                topology=None,
                 devices={}
             )
 
@@ -187,16 +184,12 @@ class DeviceTreeParser:
         except libfdt.FdtException as e:
             raise ParseError(f"Error parsing memory allocation: {e}") from e
 
-        # Parse topology section
-        topology = self._parse_topology(resources_node)
-
         # Parse devices
         devices = self._parse_devices(resources_node)
 
         return HardwareInventory(
             cpus=cpus,
             memory=memory,
-            topology=topology,
             devices=devices
         )
 
@@ -734,81 +727,6 @@ class DeviceTreeParser:
             pass
 
         return device_references
-
-    def _parse_topology(self, resources_node: int) -> Optional[TopologySection]:
-        """Parse topology section from resources node."""
-        try:
-            topology_node = self.fdt.subnode_offset(resources_node, 'topology')
-        except libfdt.FdtException:
-            return None
-
-        # Parse NUMA nodes from topology section
-        numa_nodes = self._parse_numa_nodes_from_topology(topology_node)
-
-        return TopologySection(numa_nodes=numa_nodes) if numa_nodes else None
-
-    def _parse_numa_nodes_from_topology(self, topology_node: int) -> Optional[Dict[int, NUMANode]]:
-        """Parse NUMA nodes from topology section."""
-        try:
-            numa_nodes_node = self.fdt.subnode_offset(topology_node, 'numa-nodes')
-        except libfdt.FdtException:
-            return None
-
-        nodes = {}
-        for offset in self._subnodes(numa_nodes_node):
-            node_name = self.fdt.get_name(offset)
-            if node_name.startswith('node@'):
-                node_id = int(node_name.split('@')[1])
-                nodes[node_id] = self._parse_numa_node_info(offset, node_id)
-
-        return nodes if nodes else None
-
-    def _parse_numa_node_info(self, node_offset: int, node_id: int) -> NUMANode:
-        """Parse individual NUMA node information."""
-        # Parse memory-base
-        memory_base = 0
-        try:
-            memory_base = self.fdt.getprop(node_offset, 'memory-base').as_uint64()
-        except libfdt.FdtException:
-            pass
-
-        # Parse memory-size
-        memory_size = 0
-        try:
-            memory_size = self.fdt.getprop(node_offset, 'memory-size').as_uint64()
-        except libfdt.FdtException:
-            pass
-
-        # Parse CPUs
-        cpus = []
-        try:
-            cpus = self.fdt.getprop(node_offset, 'cpus').as_uint32_list()
-        except libfdt.FdtException:
-            pass
-
-        # Parse distance matrix (optional)
-        distance_matrix = {}
-        try:
-            _ = self.fdt.getprop(node_offset, 'distance-matrix').as_uint32_list()
-            # Simple distance matrix parsing - would need more sophisticated logic for full matrix
-        except libfdt.FdtException:
-            pass
-
-        # Parse memory type
-        memory_type = "dram"
-        try:
-            memory_type = self.fdt.getprop(node_offset, 'memory-type').as_str()
-        except libfdt.FdtException:
-            pass
-
-        return NUMANode(
-            node_id=node_id,
-            memory_base=memory_base,
-            memory_size=memory_size,
-            cpus=cpus,
-            distance_matrix=distance_matrix,
-            memory_type=memory_type
-        )
 
     def dts_from_dtb(self, dtb_data: bytes) -> str:
         """Render a DTB as DTS text for reading; kerf does not parse it back."""

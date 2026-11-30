@@ -36,7 +36,7 @@ from ..metadata import load_instance_metadata
 from ..models import DeviceInfo, GlobalDeviceTree
 from ..pool_diff import ANY_NODE
 from ..resources import get_pool_allocated_bytes
-from ..topology import format_cpu_id, format_cpu_ids
+from ..topology import format_cpu_ids
 from ..utils import get_instance_id_from_name, get_instance_status, resolve_instance
 
 
@@ -148,13 +148,12 @@ def read_loaded_image(instance_id: int) -> Optional[Dict[str, str]]:
         os.close(fd)
 
 
-def display_baseline_info(tree: GlobalDeviceTree, verbose: bool = False):
+def display_baseline_info(tree: GlobalDeviceTree):
     """
     Display formatted baseline hardware information.
 
     Args:
         tree: GlobalDeviceTree containing hardware resources
-        verbose: Whether to show verbose information
     """
     click.echo(f"\n{'=' * 80}")
     click.echo("Baseline Hardware Resources")
@@ -191,13 +190,6 @@ def display_baseline_info(tree: GlobalDeviceTree, verbose: bool = False):
         of_kind = sorted(cpu for cpu, k in hardware.cpus.kinds.items() if k == kind)
         click.echo(f"    Kind {kind}:          {len(of_kind)} cpus: {format_cpu_ids(of_kind)}"
                    + (" (the host's)" if kind == 0 else ""))
-
-    if verbose and hardware.cpus.topology:
-        click.echo("\n    Topology:")
-        for cpu_id, topo in sorted(hardware.cpus.topology.items()):
-            click.echo(
-                f"      CPU {format_cpu_id(cpu_id)}: NUMA {topo.numa_node}, Socket {topo.socket_id}, Core {topo.core_id}, Thread {topo.thread_id}"
-            )
 
     # Memory Information
     click.echo("\n  Memory:")
@@ -236,20 +228,6 @@ def display_baseline_info(tree: GlobalDeviceTree, verbose: bool = False):
             click.echo(f"    Pool Available:  {available_gb:.2f} GB ({available_bytes} bytes)")
         else:
             click.echo("    Pool Usage:      unknown, /proc/iomem shows addresses only to root")
-
-    # NUMA Topology
-    if hardware.topology and hardware.topology.numa_nodes:
-        click.echo("\n  NUMA Topology:")
-        for node_id, numa_node in sorted(hardware.topology.numa_nodes.items()):
-            mem_gb = numa_node.memory_size / (1024**3)
-            click.echo(f"    Node {node_id}:")
-            click.echo(f"      Memory:        {mem_gb:.2f} GB (base: 0x{numa_node.memory_base:x})")
-            click.echo(f"      CPUs:          {format_cpu_ids(numa_node.cpus)}")
-            click.echo(f"      Type:          {numa_node.memory_type}")
-            if verbose and numa_node.distance_matrix:
-                click.echo("      Distance:")
-                for target_node, distance in sorted(numa_node.distance_matrix.items()):
-                    click.echo(f"        -> Node {target_node}: {distance}")
 
     _display_devices(hardware.devices)
 
@@ -488,7 +466,7 @@ def show(name: Optional[str], verbose: bool):
                 if verbose:
                     click.echo(f"\nWarning: Could not read baseline: {e}", err=True)
             else:
-                display_baseline_info(tree, verbose)
+                display_baseline_info(tree)
 
             if not instance_names:
                 click.echo("\n" + "=" * 80)
