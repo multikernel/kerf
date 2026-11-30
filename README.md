@@ -14,7 +14,6 @@ Every resource is described in a device tree that the host kernel holds. `kerf` 
 - [Command Guide](#command-guide)
 - [How It Works](#how-it-works)
 - [Validation Rules](#validation-rules)
-- [CPU and NUMA Topology](#cpu-and-numa-topology)
 - [References](#references)
 
 ## Features
@@ -26,7 +25,6 @@ Every resource is described in a device tree that the host kernel holds. `kerf` 
 - **Signing and lockdown**: sign spawn kernels, and lock them down per run
 - **Access to running instances**: run commands inside an instance or attach to its console
 - **Inspection and replay**: show instances, list CPUs, and dump the device tree to replay it later or on another host
-- **CPU and NUMA awareness**: topology-aware CPU and memory placement
 
 ## Installation
 
@@ -383,15 +381,6 @@ All `kerf` operations validate automatically, against the full state (baseline p
 1. Instance names must be unique
 2. All phandle references must resolve
 3. Baseline resource configuration must be complete and consistent
-
-## CPU and NUMA Topology
-
-- **CPU topology**: socket, core, and thread mapping with SMT/hyperthreading support
-- **NUMA awareness**: NUMA node definition with memory regions and CPU assignments
-- **Topology policies**: CPU affinity (`compact`, `spread`, `local`) and memory policies (`local`, `interleave`, `bind`)
-- **Performance validation**: automatic validation of topology constraints and performance warnings
-
-For details, see [CPU_NUMA_TOPOLOGY.md](docs/CPU_NUMA_TOPOLOGY.md).
 
 ## References
 
