@@ -23,7 +23,14 @@ import struct
 
 import pytest
 
-from kerf.vmlinuz import VmlinuzError, extract_vmlinux, is_bzimage, open_kernel_fd
+from kerf.vmlinuz import (
+    LZ4_LEGACY_BLOCK_SIZE,
+    LZ4_LEGACY_MAGIC,
+    VmlinuzError,
+    extract_vmlinux,
+    is_bzimage,
+    open_kernel_fd,
+)
 
 
 def make_elf64(body: bytes = b"kernel code segment") -> bytes:
@@ -135,6 +142,47 @@ class TestExtractVmlinux:
         payload = zstandard.ZstdCompressor().compress(elf) + struct.pack("<I", len(elf))
         data = make_bzimage(payload)
         assert extract_vmlinux(data) == elf
+
+    def test_extracts_lz4_payload(self):
+        block = pytest.importorskip("lz4.block")
+        # More than one block of the legacy format, which is what lz4 -l writes
+        elf = make_elf64(os.urandom(64) * (LZ4_LEGACY_BLOCK_SIZE // 64) + b"second block")
+        blocks = [
+            block.compress(elf[offset:offset + LZ4_LEGACY_BLOCK_SIZE], store_size=False)
+            for offset in range(0, len(elf), LZ4_LEGACY_BLOCK_SIZE)
+        ]
+        assert len(blocks) == 2
+        payload = LZ4_LEGACY_MAGIC + b"".join(
+            struct.pack("<I", len(compressed)) + compressed for compressed in blocks
+        ) + struct.pack("<I", len(elf))
+        data = make_bzimage(payload)
+        assert extract_vmlinux(data) == elf
+
+    def test_extracts_lz4_frame_payload(self):
+        frame = pytest.importorskip("lz4.frame")
+        elf = make_elf64()
+        payload = frame.compress(elf) + struct.pack("<I", len(elf))
+        data = make_bzimage(payload)
+        assert extract_vmlinux(data) == elf
+
+    def test_rejects_corrupt_lz4_payload(self):
+        pytest.importorskip("lz4.block")
+        payload = LZ4_LEGACY_MAGIC + struct.pack("<I", 8) + b"\xff" * 8 + struct.pack("<I", 64)
+        with pytest.raises(VmlinuzError, match="decompression failed"):
+            extract_vmlinux(make_bzimage(payload))
+
+    @pytest.mark.parametrize("magic, module", [
+        (b"\x28\xb5\x2f\xfd", "zstandard"),
+        (LZ4_LEGACY_MAGIC, "lz4"),
+        (b"\x04\x22\x4d\x18", "lz4"),
+    ])
+    def test_names_the_module_a_kernel_needs(self, monkeypatch, magic, module):
+        def missing(name):
+            raise ImportError(name)
+
+        monkeypatch.setattr("importlib.import_module", missing)
+        with pytest.raises(VmlinuzError, match=f"Python module '{module}' is required"):
+            extract_vmlinux(make_bzimage(magic + b"payload"))
 
     def test_truncates_trailing_relocations(self):
         elf = make_elf64()

@@ -34,6 +34,8 @@ overrides:
       - python3-pyudev (>= 0.24)
       - python3-cryptography (>= 3.1)
       - python3-libfdt (>= 1.7.0)
+      - python3-zstandard
+      - python3-lz4
   rpm:
     depends:
       - python3 >= 3.9
@@ -42,3 +44,5 @@ overrides:
       - python3-pyudev >= 0.24
       - python3-cryptography >= 3.1
       - python3-libfdt >= 1.7.0
+      - python3-zstandard
+      - python3-lz4
