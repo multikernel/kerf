@@ -44,11 +44,10 @@ def _walk(fdt, offset=0):
         child = fdt.next_subnode(child, quiet=[libfdt.FDT_ERR_NOTFOUND])
 
 
-def _grown(instance, cpus, memory_bytes, numa_nodes=None):
+def _grown(instance, cpus, memory_bytes):
     new = copy.deepcopy(instance)
     new.resources.cpus = cpus
     new.resources.memory_bytes = memory_bytes
-    new.resources.numa_nodes = numa_nodes
     return new
 
 
@@ -108,20 +107,6 @@ def test_update_overlay_targets_the_instance_path(sample_instances):
     reg = bytes(fdt.getprop(fdt.subnode_offset(add, "memory@0"), "reg"))
     assert struct.unpack(">QQ", reg) == (0x140000000, GB)
     assert fdt.subnode_offset(add, "region@0", quiet=[libfdt.FDT_ERR_NOTFOUND]) == MISSING
-
-
-def test_update_overlay_pins_new_resources_to_the_instance_node(sample_instances):
-    old = sample_instances["database"]
-    new = _grown(old, old.resources.cpus + [16], old.resources.memory_bytes + GB, numa_nodes=[1])
-    fdt, ov = _ov(OverlayGenerator().generate_update_overlay("database", old, new,
-                                                             memory_add_base=0x140000000))
-
-    cpu = fdt.subnode_offset(fdt.subnode_offset(ov, "cpu-add"), "cpu@16")
-    assert fdt.getprop(cpu, "numa-node-id").as_uint32() == 1
-    assert fdt.getprop(cpu, "numa-node", quiet=[libfdt.FDT_ERR_NOTFOUND]) == MISSING
-
-    mem = fdt.subnode_offset(fdt.subnode_offset(ov, "memory-add"), "memory@0")
-    assert fdt.getprop(mem, "numa-node-id").as_uint32() == 1
 
 
 def test_update_overlay_grow_needs_a_base(sample_instances):

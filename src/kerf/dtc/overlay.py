@@ -152,10 +152,6 @@ class OverlayGenerator:
                 raise ResourceError(f"Growing instance '{instance_name}' needs a base for the new memory")
             memory_to_add = (memory_add_base, new_size - old_size)
 
-        numa_node = None
-        if new_instance.resources.numa_nodes:
-            numa_node = new_instance.resources.numa_nodes[0]
-
         old_devices = set(old_instance.resources.devices)
         new_devices = set(new_instance.resources.devices)
         pci_ids = pci_ids or {}
@@ -175,11 +171,11 @@ class OverlayGenerator:
 
         if memory_to_add:
             fdt_sw.begin_node("memory-add")
-            self._memory_item(fdt_sw, memory_to_add, numa_node)
+            self._memory_item(fdt_sw, memory_to_add)
             fdt_sw.end_node()
 
         self._cpu_op(fdt_sw, "cpu-remove", cpus_to_remove)
-        self._cpu_op(fdt_sw, "cpu-add", cpus_to_add, numa_node)
+        self._cpu_op(fdt_sw, "cpu-add", cpus_to_add)
         self._device_op(fdt_sw, "device-remove", devices_to_remove)
         self._device_op(fdt_sw, "device-add", devices_to_add)
 
@@ -246,16 +242,14 @@ class OverlayGenerator:
         dtb.pack()
         return dtb.as_bytearray()
 
-    def _memory_item(self, fdt_sw, region, numa_node=None, index=0):
+    def _memory_item(self, fdt_sw, region, index=0):
         """Write a memory@<index> item naming an existing range."""
         base, size = region
         fdt_sw.begin_node(f"memory@{index}")
         fdt_sw.property("reg", struct.pack(">QQ", base, size))
-        if numa_node is not None:
-            fdt_sw.property_u32("numa-node-id", numa_node)
         fdt_sw.end_node()
 
-    def _cpu_op(self, fdt_sw, operation, cpu_ids, numa_node=None):
+    def _cpu_op(self, fdt_sw, operation, cpu_ids):
         """Write a CPU operation node, or nothing when there are no CPUs."""
         if not cpu_ids:
             return
@@ -264,8 +258,6 @@ class OverlayGenerator:
         for cpu_id in cpu_ids:
             fdt_sw.begin_node(f"cpu@{cpu_id}")
             fdt_sw.property("reg", pack_cpu_id(cpu_id))
-            if numa_node is not None:
-                fdt_sw.property_u32("numa-node-id", numa_node)
             fdt_sw.end_node()
         fdt_sw.end_node()
 
@@ -325,18 +317,6 @@ class OverlayGenerator:
             fdt_sw.property("cpus", pack_cpu_ids(instance.resources.cpus))
 
             fdt_sw.property_u64("memory-bytes", instance.resources.memory_bytes)
-
-            if instance.resources.numa_nodes:
-                numa_data = struct.pack(
-                    ">" + "I" * len(instance.resources.numa_nodes), *instance.resources.numa_nodes
-                )
-                fdt_sw.property("numa-nodes", numa_data)
-
-            if instance.resources.cpu_affinity:
-                fdt_sw.property_string("cpu-affinity", instance.resources.cpu_affinity)
-
-            if instance.resources.memory_policy:
-                fdt_sw.property_string("memory-policy", instance.resources.memory_policy)
 
             fdt_sw.end_node()  # End resources
 
