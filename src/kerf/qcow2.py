@@ -1,4 +1,4 @@
-# Copyright 2026 Multikernel Technologies, Inc.
+# Copyright 2026 Saeed Nourian
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ QEMU source tree for the format.
 
 import struct
 import importlib
+import io
 import zlib
 import os
 from dataclasses import dataclass
@@ -156,20 +157,36 @@ def _zstd_decompress(data: bytes, limit: int) -> bytes:
             "the Python module 'zstandard' is required to decompress this image"
         ) from None
     try:
-        return zstandard.ZstdDecompressor().decompressobj().decompress(data)[:limit]
+        reader = zstandard.ZstdDecompressor().stream_reader(
+            io.BytesIO(data), read_across_frames=False
+        )
+        # One byte past the limit, so an oversized frame is detectable
+        return reader.read(limit + 1)
     except zstandard.ZstdError as err:
         raise Qcow2Error(f"cannot decompress qcow2 zstd cluster: {err}") from err
 
 
 def _decompress(header: Qcow2Header, data: bytes) -> bytes:
+    """Decompress one compressed cluster, which must expand to a full cluster."""
     limit = header.cluster_size
     if header.compression_type == COMPRESSION_ZSTD:
-        return _zstd_decompress(data, limit)
-    try:
-        # Raw deflate: qcow2 stores no zlib header
-        return zlib.decompressobj(-zlib.MAX_WBITS).decompress(data, limit)
-    except zlib.error as err:
-        raise Qcow2Error(f"cannot decompress qcow2 cluster: {err}") from err
+        out = _zstd_decompress(data, limit)
+    else:
+        try:
+            # Raw deflate: qcow2 stores no zlib header
+            inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+            out = inflater.decompress(data, limit)
+            if len(out) == limit:
+                # One more byte of output means the cluster is oversized
+                out += inflater.decompress(inflater.unconsumed_tail, 1)
+        except zlib.error as err:
+            raise Qcow2Error(f"cannot decompress qcow2 cluster: {err}") from err
+    if len(out) != limit:
+        raise Qcow2Error(
+            f"qcow2 compressed cluster is truncated or corrupt "
+            f"(expected {limit} bytes, got {'more' if len(out) > limit else len(out)})"
+        )
+    return out
 
 
 def _read_table(src: BinaryIO, offset: int, count: int, header: Qcow2Header, file_size: int) -> Tuple[int, ...]:

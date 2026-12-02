@@ -1,4 +1,4 @@
-# Copyright 2026 Multikernel Technologies, Inc.
+# Copyright 2026 Saeed Nourian
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
 Tests for qcow2 image decoding.
 """
 
+import random
 import struct
 import zlib
 
@@ -254,3 +255,52 @@ def test_zstd_needs_the_module(tmp_path, monkeypatch):
     monkeypatch.setattr("importlib.import_module", missing)
     with pytest.raises(Qcow2Error, match="zstandard"):
         convert(tmp_path, image)
+
+
+def deflate_compress(data):
+    """Compress data as raw deflate, the way qcow2 stores it."""
+    comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    return comp.compress(data) + comp.flush()
+
+
+# Compressible, but not so much that cutting the stream leaves nothing to decode
+NOISY = bytes(random.Random(1).choices(b"abcdefgh", k=CS))
+
+
+@pytest.mark.parametrize("kind", ["deflate", "zstd"])
+def test_rejects_short_compressed_cluster(tmp_path, kind):
+    # A valid stream that expands to less than a full cluster
+    image = build_qcow2(SIZE, {1: (kind, PATTERN[:CS // 2])})
+    with pytest.raises(Qcow2Error, match="truncated or corrupt"):
+        convert(tmp_path, image)
+
+
+def test_rejects_truncated_deflate_cluster(tmp_path):
+    payload = deflate_compress(NOISY)
+    image = build_qcow2(SIZE, {1: ("compressed", payload[:len(payload) // 2])})
+    with pytest.raises(Qcow2Error, match="truncated or corrupt"):
+        convert(tmp_path, image)
+
+
+def test_rejects_truncated_zstd_cluster(tmp_path):
+    payload = zstd_compress(NOISY)
+    # Cluster 0 only makes build_qcow2 mark the image as zstd
+    clusters = {0: ("zstd", PATTERN),
+                1: ("compressed", payload[:len(payload) // 2])}
+    with pytest.raises(Qcow2Error, match="truncated or corrupt"):
+        convert(tmp_path, build_qcow2(SIZE, clusters))
+
+
+def test_rejects_oversized_deflate_cluster(tmp_path):
+    # A valid stream that expands to two clusters
+    payload = deflate_compress(PATTERN * 2)
+    image = build_qcow2(SIZE, {1: ("compressed", payload)})
+    with pytest.raises(Qcow2Error, match="truncated or corrupt"):
+        convert(tmp_path, image)
+
+
+def test_rejects_oversized_zstd_cluster(tmp_path):
+    payload = zstd_compress(PATTERN * 2)
+    clusters = {0: ("zstd", PATTERN), 1: ("compressed", payload)}
+    with pytest.raises(Qcow2Error, match="truncated or corrupt"):
+        convert(tmp_path, build_qcow2(SIZE, clusters))
