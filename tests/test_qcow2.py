@@ -304,3 +304,32 @@ def test_rejects_oversized_zstd_cluster(tmp_path):
     clusters = {0: ("zstd", PATTERN), 1: ("compressed", payload)}
     with pytest.raises(Qcow2Error, match="truncated or corrupt"):
         convert(tmp_path, build_qcow2(SIZE, clusters))
+
+
+def test_rejects_same_source_and_destination(tmp_path):
+    image = build_qcow2(SIZE, {0: ("data", PATTERN)})
+    path = tmp_path / "disk.qcow2"
+    path.write_bytes(image)
+    with pytest.raises(Qcow2Error, match="same file"):
+        convert_to_raw(str(path), str(path))
+    assert path.read_bytes() == image  # the source must survive untouched
+
+
+def test_failed_conversion_leaves_no_output(tmp_path):
+    clusters = {0: ("data", PATTERN), 1: ("compressed", b"\xff" * 100)}
+    src = tmp_path / "disk.qcow2"
+    src.write_bytes(build_qcow2(SIZE, clusters))
+    dst = tmp_path / "disk.raw"
+    with pytest.raises(Qcow2Error):
+        convert_to_raw(str(src), str(dst))
+    assert not dst.exists()
+
+
+def test_ignores_l1_entries_past_the_end_of_the_disk(tmp_path):
+    clusters = {0: ("data", PATTERN)}
+    image = bytearray(build_qcow2(SIZE, clusters))
+    struct.pack_into(">I", image, 36, 2)  # l1_size: one entry more than needed
+    struct.pack_into(">Q", image, CS + 8, (1 << 63) | (1 << 40))  # bogus L2 offset
+    size, dst = convert(tmp_path, bytes(image))
+    assert size == SIZE
+    assert dst.read_bytes() == expected_raw(SIZE, clusters)

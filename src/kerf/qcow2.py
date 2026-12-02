@@ -20,6 +20,7 @@ QEMU source tree for the format.
 """
 
 import struct
+import contextlib
 import importlib
 import io
 import zlib
@@ -225,11 +226,35 @@ def _cluster_data(src: BinaryIO, header: Qcow2Header, entry: int, file_size: int
     return None if data.count(0) == len(data) else data
 
 
+def _write_clusters(src: BinaryIO, out: BinaryIO, header: Qcow2Header,
+                    l1_table: Tuple[int, ...], file_size: int) -> None:
+    """Write every data cluster of the image to its place in the raw file."""
+    per_l2 = header.cluster_size // 8
+    out.truncate(header.size)
+    for l1_index, l1_entry in enumerate(l1_table):
+        first_guest = (l1_index * per_l2) << header.cluster_bits
+        if first_guest >= header.size:
+            break  # the rest of the L1 table lies past the end of the disk
+        l2_offset = l1_entry & _OFFSET_MASK
+        if not l2_offset:
+            continue  # no L2 table: every cluster below it is zeros
+        l2_table = _read_table(src, l2_offset, per_l2, header, file_size)
+        for l2_index, entry in enumerate(l2_table):
+            guest = first_guest + (l2_index << header.cluster_bits)
+            if guest >= header.size:
+                break
+            data = _cluster_data(src, header, entry, file_size)
+            if data:
+                out.seek(guest)
+                out.write(data[:header.size - guest])
+
+
 def convert_to_raw(source: str, dest: str) -> int:
     """
     Decode a qcow2 image into a sparse raw disk image.
 
     Only clusters that hold data are written, so the output stays sparse.
+    If decoding fails, no output file is left behind.
 
     Returns:
         The virtual size of the disk in bytes
@@ -237,25 +262,19 @@ def convert_to_raw(source: str, dest: str) -> int:
     Raises:
         Qcow2Error: If the image is malformed or uses an unsupported feature
     """
+    if os.path.exists(dest) and os.path.samefile(source, dest):
+        raise Qcow2Error("source and destination are the same file")
     with open(source, "rb") as src:
         file_size = os.fstat(src.fileno()).st_size
         header = parse_header(src.read(_HEADER_READ), file_size)
         l1_table = _read_table(src, header.l1_table_offset, header.l1_size,
                                header, file_size)
-        per_l2 = header.cluster_size // 8
         with open(dest, "wb") as out:
-            out.truncate(header.size)
-            for l1_index, l1_entry in enumerate(l1_table):
-                l2_offset = l1_entry & _OFFSET_MASK
-                if not l2_offset:
-                    continue  # no L2 table: every cluster below it is zeros
-                l2_table = _read_table(src, l2_offset, per_l2, header, file_size)
-                for l2_index, entry in enumerate(l2_table):
-                    guest = (l1_index * per_l2 + l2_index) << header.cluster_bits
-                    if guest >= header.size:
-                        break
-                    data = _cluster_data(src, header, entry, file_size)
-                    if data:
-                        out.seek(guest)
-                        out.write(data[:header.size - guest])
+            try:
+                _write_clusters(src, out, header, l1_table, file_size)
+            except BaseException:
+                # Do not leave a partial image behind that looks like a valid disk
+                with contextlib.suppress(OSError):
+                    os.unlink(dest)
+                raise
     return header.size
