@@ -207,6 +207,35 @@ def info(fd: int) -> InstanceInfo:
     return InstanceInfo(state, run, stop_reason, exit_status, flags)
 
 
+def busy_note(instance_id: int, name: str, loading: bool = False) -> str:
+    """
+    What EBUSY from a load, an unload or a start of an instance means.
+
+    The kernel answers EBUSY for several reasons, so ask it for the state of
+    the instance instead of guessing one of them.
+
+    Args:
+        loading: The failed call was a load, which an image already there refuses
+    """
+    try:
+        fd = open_instance(instance_id)
+        try:
+            state = info(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        state = None
+
+    if state and state.running:
+        return f"Instance '{name}' is running."
+    if state and state.loaded and loading:
+        return f"Instance '{name}' already has a kernel loaded."
+    return (
+        f"The kernel was busy with instance '{name}': a CPU of its last run has "
+        "not stopped yet, or another kexec operation was in progress."
+    )
+
+
 def loaded_cmdline(fd: int) -> str:
     """
     Read the command line the image was loaded with.

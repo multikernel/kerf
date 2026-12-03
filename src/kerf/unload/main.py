@@ -23,7 +23,7 @@ from typing import Optional
 
 import click
 
-from ..instance import unload_image
+from ..instance import busy_note, unload_image
 from ..utils import resolve_instance
 
 
@@ -85,11 +85,7 @@ def unload(name: Optional[str], id: Optional[int], verbose: bool):
     except OSError as e:
         click.echo(f"Error: Unloading failed: {e}", err=True)
         if e.errno == errno.EBUSY:
-            click.echo(
-                f"Note: Instance '{instance_name}' is running. "
-                f"Stop it first with: kerf kill {instance_name}",
-                err=True,
-            )
+            click.echo(f"Note: {busy_note(instance_id, instance_name)}", err=True)
         elif e.errno == errno.ENOENT:
             click.echo(f"Note: Instance '{instance_name}' has no kernel loaded.", err=True)
         elif e.errno == errno.EPERM:

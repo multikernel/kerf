@@ -142,7 +142,7 @@ def compose_cmdline(  # pylint: disable=too-many-arguments,too-many-positional-a
     return " ".join(words), request
 
 
-def _explain(error: OSError, name: str) -> Optional[str]:
+def _explain(error: OSError, name: str, instance_id: int) -> Optional[str]:
     """What a failed start means, when the errno alone does not say."""
     if error.errno == errno.ENOEXEC:
         return (
@@ -150,7 +150,7 @@ def _explain(error: OSError, name: str) -> Optional[str]:
             f"Load one first using: kerf load {name} --kernel=<path>"
         )
     if error.errno == errno.EBUSY:
-        return f"Instance '{name}' is already running, or another kexec operation is in progress."
+        return instance.busy_note(instance_id, name)
     if error.errno == errno.EPERM:
         return "This operation requires root privileges"
     if error.errno == errno.E2BIG:
@@ -319,7 +319,7 @@ def start_cmd(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         sys.exit(2)
     except OSError as e:
         click.echo(f"Error: Failed to start instance '{instance_name}': {e}", err=True)
-        note = _explain(e, instance_name)
+        note = _explain(e, instance_name, instance_id)
         if note:
             click.echo(f"Note: {note}", err=True)
         sys.exit(1)

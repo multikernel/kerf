@@ -202,3 +202,35 @@ def test_kerf_kill_points_at_force_after_a_timeout(kernel):
 
     assert result.exit_code == 1
     assert "--force" in result.output
+
+
+@pytest.mark.parametrize(
+    "state, loading, said",
+    [
+        (instance.KEXEC_MK_STATE_ACTIVE, True, "is running"),
+        (instance.KEXEC_MK_STATE_ACTIVE, False, "is running"),
+        (instance.KEXEC_MK_STATE_LOADED, True, "already has a kernel loaded"),
+        (instance.KEXEC_MK_STATE_LOADED, False, "was busy"),
+        (instance.KEXEC_MK_STATE_READY, True, "was busy"),
+    ],
+)
+def test_busy_is_explained_from_the_state_of_the_instance(kernel, state, loading, said):
+    kernel.state = state
+
+    assert said in instance.busy_note(3, "web", loading)
+
+
+def test_busy_is_still_explained_when_the_instance_cannot_be_asked(kernel):
+    kernel.fail[instance.KEXEC_MK_IOC_INFO] = errno.ENODEV
+
+    assert "was busy" in instance.busy_note(3, "web", loading=True)
+
+
+def test_kerf_start_does_not_blame_a_running_instance_that_is_not(kernel):
+    kernel.fail[instance.KEXEC_MK_IOC_START] = errno.EBUSY
+
+    result = CliRunner().invoke(main, ["start", "web"])
+
+    assert result.exit_code == 1
+    assert "was busy" in result.output
+    assert "is running" not in result.output

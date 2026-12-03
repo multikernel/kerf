@@ -32,7 +32,7 @@ from ..metadata import (
     save_instance_metadata,
 )
 from ..initrd import InitrdError, open_initrd_with_kerf_init
-from ..instance import KEXEC_FILE_DEBUG, load_image
+from ..instance import KEXEC_FILE_DEBUG, busy_note, load_image
 from ..lockdown import image_supports_lockdown
 from ..utils import resolve_instance
 from ..signature import kexec_signatures_enforced
@@ -404,11 +404,9 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                     "Note: The kernel signature was rejected. The signing certificate "
                     "must be trusted by this host (for example enrolled as a MOK).", err=True
                 )
-            elif e.errno == 16:  # EBUSY
-                click.echo(
-                    f"Note: Instance '{instance_name}' already has a kernel loaded. "
-                    f"Run 'kerf unload {instance_name}' first.", err=True
-                )
+            elif e.errno == errno.EBUSY:
+                note = busy_note(instance_id, instance_name, loading=True)
+                click.echo(f"Note: {note}", err=True)
             elif e.errno == 22:  # EINVAL
                 click.echo(
                     "Note: Invalid arguments. Check kernel image format and flags.", err=True
