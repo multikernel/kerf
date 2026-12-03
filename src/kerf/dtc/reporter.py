@@ -134,8 +134,10 @@ class ValidationReporter:
 
         lines.append(f"  Memory: {total_gb:.0f}GB total")
         lines.append(f"    Host reserved: {host_gb:.0f}GB ({host_mem_percent})")
+        # A request names sizes only; the kernel picks the chunks on apply.
+        placement = f"at {hex(memory.memory_pool_base)}" if memory.regions else "not placed yet"
         lines.append(
-            f"    Memory pool: {memory_pool_gb:.0f}GB at {hex(memory.memory_pool_base)} ({memory_pool_mem_percent})"
+            f"    Memory pool: {memory_pool_gb:.0f}GB {placement} ({memory_pool_mem_percent})"
         )
 
         # Device information
