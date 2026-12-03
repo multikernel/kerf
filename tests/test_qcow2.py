@@ -333,3 +333,25 @@ def test_ignores_l1_entries_past_the_end_of_the_disk(tmp_path):
     size, dst = convert(tmp_path, bytes(image))
     assert size == SIZE
     assert dst.read_bytes() == expected_raw(SIZE, clusters)
+
+
+def test_failure_keeps_existing_destination(tmp_path):
+    clusters = {0: ("data", PATTERN), 1: ("compressed", b"\xff" * 100)}
+    src = tmp_path / "disk.qcow2"
+    src.write_bytes(build_qcow2(SIZE, clusters))
+    dst = tmp_path / "disk.raw"
+    dst.write_bytes(b"precious")
+    with pytest.raises(Qcow2Error):
+        convert_to_raw(str(src), str(dst))
+    assert dst.read_bytes() == b"precious"
+    # No temporary file is left behind either
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["disk.qcow2", "disk.raw"]
+
+
+def test_success_replaces_existing_destination(tmp_path):
+    clusters = {0: ("data", PATTERN)}
+    (tmp_path / "disk.raw").write_bytes(b"old contents that are longer than nothing")
+    size, dst = convert(tmp_path, build_qcow2(SIZE, clusters))
+    assert size == SIZE
+    assert dst.read_bytes() == expected_raw(SIZE, clusters)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["disk.qcow2", "disk.raw"]

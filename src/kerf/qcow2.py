@@ -25,6 +25,7 @@ import importlib
 import io
 import zlib
 import os
+import secrets
 from dataclasses import dataclass
 from typing import BinaryIO, Optional, Tuple
 
@@ -254,7 +255,8 @@ def convert_to_raw(source: str, dest: str) -> int:
     Decode a qcow2 image into a sparse raw disk image.
 
     Only clusters that hold data are written, so the output stays sparse.
-    If decoding fails, no output file is left behind.
+    The output is written to a temporary file and moved to dest on success,
+    so if decoding fails, dest is left exactly as it was.
 
     Returns:
         The virtual size of the disk in bytes
@@ -269,12 +271,16 @@ def convert_to_raw(source: str, dest: str) -> int:
         header = parse_header(src.read(_HEADER_READ), file_size)
         l1_table = _read_table(src, header.l1_table_offset, header.l1_size,
                                header, file_size)
-        with open(dest, "wb") as out:
-            try:
+        # Decode into a temporary file next to dest and move it into place on
+        # success, so a failure never touches a pre-existing dest
+        tmp_name = f"{dest}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        try:
+            with os.fdopen(fd, "wb") as out:
                 _write_clusters(src, out, header, l1_table, file_size)
-            except BaseException:
-                # Do not leave a partial image behind that looks like a valid disk
-                with contextlib.suppress(OSError):
-                    os.unlink(dest)
-                raise
+            os.replace(tmp_name, dest)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
     return header.size
