@@ -977,12 +977,9 @@ def _dump_baseline_dts(baseline_mgr: BaselineManager, tree: GlobalDeviceTree) ->
 @click.option('--cpus', '-c', help='Physical CPU IDs for baseline, the APIC ID on x86 or the MPIDR on arm64 (e.g., "128-134", "128,130,132" or "0x100-0x103"), or "none" for no pool CPUs. Not logical CPU numbers; "kerf cpus" lists them. A range takes the CPUs that exist in it. Mutually exclusive with --input.')
 @click.option('--memory', '-m', help='Pool memory: SIZE (e.g. "2GB") on the node of the requested CPUs, per-node "8GB@0,8GB@1", or "none" for no pool memory. Required with --cpus, mutually exclusive with --input.')
 @click.option('--devices', '-d', help='Host device names or PCI addresses to pool, each with an optional "=name" every kernel names the device by (comma-separated, e.g. "nvme0n1,enP1s1f1,0000:4f:01.0=nvme1"), or "none" for no devices. By default an NVMe keeps its controller name and a network device keeps its interface name. Mutually exclusive with --input.')
-@click.option('--dry-run', is_flag=True, help='Report the plan without applying it. Still reads the pool from the kernel, so it needs root.')
-@click.option('--report', is_flag=True, help='Generate detailed validation report. Ignored when the request asks for no memory.')
-@click.option('--format', type=click.Choice(['text', 'json', 'yaml']),
-              default='text', help='Report format (default: text)')
+@click.option('--dry-run', is_flag=True, help='Print the validation report and the plan without applying it. Still reads the pool from the kernel, so it needs root.')
 @click.option('--verbose', '-v', is_flag=True, help='Verbose output')
-def init(ctx: click.Context, input: Optional[str], cpus: Optional[str], memory: Optional[str], devices: Optional[str], dry_run: bool, report: bool, format: str, verbose: bool):
+def init(ctx: click.Context, input: Optional[str], cpus: Optional[str], memory: Optional[str], devices: Optional[str], dry_run: bool, verbose: bool):
     """
     Initialize baseline device tree configuration.
 
@@ -993,9 +990,9 @@ def init(ctx: click.Context, input: Optional[str], cpus: Optional[str], memory: 
     The command is idempotent: the requested state is compared against the
     pool the kernel reports, and only the difference is applied. An empty
     pool takes the baseline write; a live pool is reconciled with a
-    /resources overlay transaction. Use --dry-run to see the plan without
-    applying it. Even --dry-run reads the pool from the kernel, so every
-    form needs root.
+    /resources overlay transaction. Use --dry-run to see the validation
+    report and the plan without applying anything. Even --dry-run reads
+    the pool from the kernel, so every form needs root.
 
     You can either replay a baseline dumped with 'kerf dump' via --input,
     or construct the request from command line arguments using --cpus and
@@ -1142,15 +1139,11 @@ def init(ctx: click.Context, input: Optional[str], cpus: Optional[str], memory: 
 
             validation_result = validator.validate(tree)
 
-            if report:
-                reporter = ValidationReporter()
-                report_text = reporter.generate_report(validation_result, tree, verbose, format)
-                click.echo(report_text)
+            if dry_run:
+                click.echo(ValidationReporter().generate_report(validation_result, tree, verbose))
                 if not validation_result.is_valid:
                     sys.exit(1)
-                return
-
-            if not validation_result.is_valid:
+            elif not validation_result.is_valid:
                 click.echo("Validation failed:", err=True)
                 for error in validation_result.errors:
                     click.echo(f"  ✗ {error}", err=True)
@@ -1159,8 +1152,7 @@ def init(ctx: click.Context, input: Optional[str], cpus: Optional[str], memory: 
                     for warning in validation_result.warnings:
                         click.echo(f"  ⚠ {warning}", err=True)
                 sys.exit(1)
-
-            if verbose:
+            elif verbose:
                 click.echo("✓ Baseline validation passed")
                 if validation_result.warnings:
                     click.echo("\nWarnings:")

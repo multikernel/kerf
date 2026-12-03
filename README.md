@@ -91,7 +91,7 @@ The life of an instance, from an empty host to cleanup:
 kerf cpus
 
 # 2. Carve a pool out of the host: 7 CPUs (by APIC ID) and 1GB on their NUMA node
-sudo kerf init --cpus=128-134 --memory=1GB --report
+sudo kerf init --cpus=128-134 --memory=1GB
 
 # 3. Create an instance with a slice of the pool
 sudo kerf create web-server --cpus=128-131 --memory=512MB
