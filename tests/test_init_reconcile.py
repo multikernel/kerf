@@ -18,6 +18,7 @@ import contextlib
 
 import libfdt
 import pytest
+from click.testing import CliRunner
 
 from kerf.dtc.overlay import OverlayGenerator
 from kerf.exceptions import KernelInterfaceError, ParseError, ValidationError
@@ -452,3 +453,60 @@ def test_unclaimed_cpus_stay_whatever_is_asked(monkeypatch):
 
 def test_no_pool_has_no_unclaimed_cpus():
     assert not main.pool_unclaimed_cpus(None)
+
+
+def _invoke_init(monkeypatch, args):
+    """Run 'kerf init' against a host with no pool, recording the reconcile call."""
+    calls = []
+    request = _tree([1, 2], [], {0: GB})
+
+    class Baseline(FakeBaselineManager):
+        def validate_baseline(self, tree):
+            pass
+
+    monkeypatch.setattr(main, "BaselineManager", Baseline)
+    monkeypatch.setattr(main, "DeviceTreeManager", FakeManager)
+    monkeypatch.setattr(main, "mount_multikernel_fs", lambda verbose=False: None)
+    monkeypatch.setattr(main, "build_baseline_from_cmdline", lambda *a, **kw: request)
+    monkeypatch.setattr(main, "get_busy_chunks_from_iomem", lambda: [])
+    monkeypatch.setattr(main, "get_park_chunks_from_iomem", lambda: [])
+    monkeypatch.setattr(main, "reconcile_pool",
+                        lambda current, tree, busy, dry_run, *a, **kw: calls.append(dry_run))
+
+    result = CliRunner().invoke(main.init, ["--cpus=1,2", "--memory=1GB", *args])
+    return result, calls
+
+
+def test_init_applies_without_a_report(monkeypatch):
+    result, calls = _invoke_init(monkeypatch, [])
+
+    assert result.exit_code == 0, result.output
+    assert "Validation Report" not in result.output
+    assert calls == [False]
+
+
+def test_dry_run_prints_the_validation_report(monkeypatch):
+    result, calls = _invoke_init(monkeypatch, ["--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "Validation Report" in result.output
+    assert "not placed yet" in result.output
+    assert calls == [True]
+
+
+def test_an_invalid_dry_run_stops_before_the_plan(monkeypatch):
+    monkeypatch.setattr(main.MultikernelValidator, "_validate_hardware_inventory",
+                        lambda self, tree: self.errors.append("broken"))
+
+    result, calls = _invoke_init(monkeypatch, ["--dry-run"])
+
+    assert result.exit_code == 1
+    assert "broken" in result.output
+    assert not calls
+
+
+def test_the_report_option_is_gone(monkeypatch):
+    result, calls = _invoke_init(monkeypatch, ["--report"])
+
+    assert result.exit_code == 2
+    assert not calls
