@@ -246,6 +246,20 @@ iptables -I FORWARD -i mk-+ -j ACCEPT
 iptables -I FORWARD -o mk-+ -j ACCEPT
 ```
 
+#### A receive queue per device
+
+When the host interface has receive queues that RSS does not spread over, `kerf create` gives the address one of them, with a filter on the destination address, and says which:
+
+```bash
+# Once: keep RSS on the first 12 of 16 queues, leaving 4 for instances
+ethtool -X enp1s0 equal 12
+
+kerf create web-server --cpus=4-7 --memory=2GB --virtio=net:192.168.1.50
+#   192.168.1.50 routed to mk-web-serve-0, answered for on enp1s0, on its receive queue 12
+```
+
+kerf only takes a queue that is outside RSS and that no filter points at, and `kerf delete` gives it back. With no such queue, or an interface without receive filters, the address shares the host's queues.
+
 Only an IPv4 address is routed: an instance that takes its address from DHCP, or speaks IPv6, is not reachable this way.
 
 ### Lockdown

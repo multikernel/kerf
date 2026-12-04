@@ -261,7 +261,8 @@ def _route(instance_name: str, index: int, address: str) -> None:
     if not routed.nic:
         click.echo(f"  {address} routed to {dev}")
         return
-    click.echo(f"  {address} routed to {dev}, answered for on {routed.nic}")
+    queue = f", on its receive queue {routed.queue}" if routed.queue is not None else ""
+    click.echo(f"  {address} routed to {dev}, answered for on {routed.nic}{queue}")
     if not routed.forwarding:
         click.echo(f"Note: {routed.nic} does not forward, so only this host reaches "
                    f"{address}; to open it up: sysctl -w net.ipv4.conf.{routed.nic}.forwarding=1",
