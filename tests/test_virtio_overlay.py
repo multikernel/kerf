@@ -23,3 +23,14 @@ def test_no_virtio_no_node():
     fdt = libfdt.Fdt(dtbo)
     assert fdt.path_offset("/fragment@0/__overlay__/instance-create/resources/virtio",
                            quiet=[libfdt.FDT_ERR_NOTFOUND]) < 0
+
+
+def test_a_net_device_may_carry_its_host_side_address():
+    import pytest
+    from kerf.dtc.overlay import virtio_addresses, virtio_nodes
+    specs = ["blk", "net:192.168.1.50", "net", "net:192.168.1.51"]
+    assert virtio_addresses(specs) == {1: "192.168.1.50", 3: "192.168.1.51"}
+    assert virtio_nodes(specs)[1] == ("net@1", "net")
+    for bad in (["net:eth0"], ["net:fe80::1"], ["net:192.168.1.50", "net:192.168.1.50"]):
+        with pytest.raises(ValueError):
+            virtio_nodes(bad)

@@ -28,6 +28,7 @@ from ..runtime import DeviceTreeManager
 from ..models import InstanceState
 from ..exceptions import ResourceError, ValidationError, KernelInterfaceError, ParseError
 from ..utils import get_instance_status, resolve_instance
+from ..vnet import Vnet, VnetError
 
 
 @click.command(name="delete")
@@ -155,6 +156,11 @@ def delete(
                         import traceback
 
                         traceback.print_exc()
+
+            try:
+                Vnet().unroute(instance_name)
+            except (VnetError, OSError, ValueError):
+                pass
 
             tx_id = manager.apply_removal_overlay(instance_name)
 

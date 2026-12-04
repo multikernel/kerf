@@ -29,8 +29,9 @@ import click
 
 from ..runtime import DeviceTreeManager
 from ..dtc.parser import DeviceTreeParser, is_dts_text
-from ..dtc.overlay import VIRTIO_IDS
+from ..dtc.overlay import virtio_addresses, virtio_nodes
 from ..models import Instance, InstanceResources
+from ..vnet import Vnet, VnetError
 from ..resources import (
     validate_cpu_allocation,
     get_available_cpus,
@@ -249,6 +250,24 @@ def dump_overlay_for_debug(
         click.echo(f"Debug: Failed to convert overlay to DTS: {e}", err=True)
 
 
+def _route(instance_name: str, index: int, address: str) -> None:
+    """Put one virtio-net device of the instance on the host's network."""
+    dev = Vnet.netdev(instance_name, index)
+    try:
+        routed = Vnet().route(dev, address)
+    except (VnetError, OSError, ValueError) as e:
+        click.echo(f"Note: {address} is not routed to {dev}: {e}", err=True)
+        return
+    if not routed.nic:
+        click.echo(f"  {address} routed to {dev}")
+        return
+    click.echo(f"  {address} routed to {dev}, answered for on {routed.nic}")
+    if not routed.forwarding:
+        click.echo(f"Note: {routed.nic} does not forward, so only this host reaches "
+                   f"{address}; to open it up: sysctl -w net.ipv4.conf.{routed.nic}.forwarding=1",
+                   err=True)
+
+
 @click.command(context_settings={"allow_extra_args": True})
 @click.pass_context
 @click.argument("name", required=False)
@@ -280,7 +299,7 @@ def dump_overlay_for_debug(
 )
 @click.option(
     "--virtio",
-    help="Host-served virtio devices, comma-separated: net,blk,console,fs",
+    help="Host-served virtio devices, comma-separated: net,blk,console,fs. net:ADDRESS also puts the device on the host's network at that IPv4 address",
 )
 @click.option(
     "--input",
@@ -448,9 +467,10 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         # Parse device list
         device_list = parse_device_list(devices)
         virtio_kinds = [v.strip() for v in virtio.split(",") if v.strip()] if virtio else []
-        for kind in virtio_kinds:
-            if kind not in VIRTIO_IDS:
-                raise click.BadParameter(f"unknown virtio device kind '{kind}'", param_hint="--virtio")
+        try:
+            virtio_nodes(virtio_kinds)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--virtio")
 
         # Validate instance ID if specified
         if instance_id is not None:
@@ -573,6 +593,8 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             tx_id = manager.apply_operation(create_instance_operation)
 
             click.echo(f"✓ Created instance '{name}' (transaction {tx_id})")
+            for index, address in virtio_addresses(virtio_kinds).items():
+                _route(name, index, address)
             if verbose:
                 instance = manager.read_instance(name)
                 click.echo(f"  Instance ID: {instance.id}")
