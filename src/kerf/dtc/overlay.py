@@ -19,6 +19,7 @@ This module provides the OverlayGenerator class for generating device tree
 overlays (DTBO) that represent incremental changes to the device tree state.
 """
 
+import ipaddress
 import struct
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -55,6 +56,37 @@ def _shrink_regions(regions: List[Tuple[int, int]], remove_bytes: int) -> List[T
 
 VIRTIO_IDS = {"net": 1, "blk": 2, "console": 3, "fs": 26}
 VIRTIO_QUEUES = {"net": 2, "blk": 1, "console": 2, "fs": 2}
+
+
+def virtio_addresses(specs):
+    """The host-side address of each net entry ("net:ADDRESS"), as {entry index: address}."""
+    addresses = {}
+    for index, spec in enumerate(specs):
+        kind, _, address = spec.partition(":")
+        if kind != "net" or not address:
+            continue
+        try:
+            address = str(ipaddress.IPv4Address(address))
+        except ValueError:
+            raise ValueError(f"'{address}' is not an IPv4 address") from None
+        if address in addresses.values():
+            raise ValueError(f"address {address} used twice")
+        addresses[index] = address
+    return addresses
+
+
+def virtio_nodes(specs):
+    """Turn --virtio entries ("kind" or "net:ADDRESS") into (node name, kind) pairs."""
+    nodes = []
+    virtio_addresses(specs)
+    for index, spec in enumerate(specs):
+        kind, _, argument = spec.partition(":")
+        if kind not in VIRTIO_IDS:
+            raise ValueError(f"unknown virtio device kind '{kind}'")
+        if argument and kind != "net":
+            raise ValueError(f"virtio device kind '{kind}' takes no name")
+        nodes.append((f"{kind}@{index}", kind))
+    return nodes
 
 
 class OverlayGenerator:
@@ -324,8 +356,8 @@ class OverlayGenerator:
 
             if instance.resources.virtio:
                 fdt_sw.begin_node("virtio")
-                for index, kind in enumerate(instance.resources.virtio):
-                    fdt_sw.begin_node(f"{kind}@{index}")
+                for node_name, kind in virtio_nodes(instance.resources.virtio):
+                    fdt_sw.begin_node(node_name)
                     fdt_sw.property_u32("device-id", VIRTIO_IDS[kind])
                     fdt_sw.property_u32("queues", VIRTIO_QUEUES[kind])
                     fdt_sw.property_u32("queue-size", 256)

@@ -206,6 +206,48 @@ kerf console web-server
 kerf kill web-server
 ```
 
+### Networking
+
+An instance created with `--virtio=net` has a virtio-net device, and the host has the other end of it as a netdev named `mk-<instance>-<index>` (the first nine characters of the instance name, and the position of the device in `--virtio`). Giving the device an address puts it on the host's network:
+
+```bash
+kerf create web-server --cpus=4-7 --memory=2GB --virtio=net:192.168.1.50
+#   192.168.1.50 routed to mk-web-serve-0, answered for on enp1s0
+kerf load web-server --kernel=/boot/vmlinuz --initrd=/boot/initrd.img
+kerf start web-server --ip=192.168.1.50 --gateway=192.168.1.1 --nic=eth0
+```
+
+`kerf create` routes the address to the device's netdev and answers ARP for it on the host interface whose network the address is on, so the instance appears on that network behind the host's MAC address. `kerf delete` undoes both. The host interface stays an ordinary one that the host keeps using: it is not pooled and nothing is attached to it. The kernel in the instance still has to configure the same address itself, here with `kerf start --ip`.
+
+#### Host setup
+
+The packets move by the host's own IPv4 forwarding, which is off by default and which kerf does not turn on, since it makes the host a router. Enable it once on the host interface that faces the network:
+
+```bash
+sysctl -w net.ipv4.conf.enp1s0.forwarding=1
+
+# Keep it across reboots
+echo 'net.ipv4.conf.enp1s0.forwarding = 1' > /etc/sysctl.d/90-kerf.conf
+```
+
+Without it the instance is reachable from the host only, and `kerf start` says so. `net.ipv4.ip_forward=1` does the same for every interface at once.
+
+NetworkManager takes over every new Ethernet device it sees, and removes the route as it does. Tell it to leave the instances' netdevs alone, once:
+
+```bash
+echo 'SUBSYSTEM=="net", KERNEL=="mk-*", ENV{NM_UNMANAGED}="1"' > /etc/udev/rules.d/85-kerf.rules
+udevadm control --reload
+```
+
+A firewall that drops forwarded packets must let the instance's traffic through as well. Docker, for one, sets the policy of the iptables `FORWARD` chain to `DROP`:
+
+```bash
+iptables -I FORWARD -i mk-+ -j ACCEPT
+iptables -I FORWARD -o mk-+ -j ACCEPT
+```
+
+Only an IPv4 address is routed: an instance that takes its address from DHCP, or speaks IPv6, is not reachable this way.
+
 ### Lockdown
 
 Lockdown is chosen per run. The next start without the option is not locked down.
