@@ -29,6 +29,7 @@ import socket
 from pathlib import Path
 from typing import List, NamedTuple, Optional
 
+from .ethtool import FLOWS, Ethtool
 from .rtnl import Rtnl
 
 SYSFS_NET = Path("/sys/class/net")
@@ -43,12 +44,14 @@ class Routed(NamedTuple):
     dev: str               # the instance's netdev on the host
     nic: Optional[str]     # the host interface that answers ARP for it, if any
     forwarding: bool       # whether that interface forwards, as it must
+    queue: Optional[int]   # the receive queue of that interface the address has to itself
 
 
 class Vnet:
-    def __init__(self, rtnl=None, sysfs_net: Path = SYSFS_NET, proc_net: Path = PROC_NET,
+    def __init__(self, rtnl=None, ethtool=None, sysfs_net: Path = SYSFS_NET, proc_net: Path = PROC_NET,
                  ifindex=socket.if_nametoindex, ifname=socket.if_indextoname):
         self._rtnl = rtnl
+        self.ethtool = ethtool or Ethtool()
         self.sysfs_net = Path(sysfs_net)
         self.proc_net = Path(proc_net)
         self.ifindex = ifindex
@@ -83,6 +86,33 @@ class Vnet:
             return None
         return self.ifname(route.dev)
 
+    def _steer(self, nic: str, address: str) -> Optional[int]:
+        """Give the address a receive queue that the host has left out of RSS
+        and that no filter uses yet; None when there is none to take."""
+        try:
+            taken = {rule.queue for rule in self.ethtool.rules(nic)}
+            free = set(range(self.ethtool.rings(nic))) - self.ethtool.rss_queues(nic) - taken
+        except OSError:
+            return None
+        if not free:
+            return None
+        queue, steered = min(free), False
+        for flow in FLOWS:
+            try:
+                self.ethtool.steer(nic, flow, address, queue)
+                steered = True
+            except OSError:
+                pass
+        return queue if steered else None
+
+    def _unsteer(self, nic: str, address: str) -> None:
+        try:
+            for rule in self.ethtool.rules(nic):
+                if rule.dst == address:
+                    self.ethtool.unsteer(nic, rule.location)
+        except OSError:
+            pass
+
     def route(self, dev: str, address: str) -> Routed:
         """Route the address to the netdev, and answer for it where it is on link."""
         nic = self._on_link_nic(address)
@@ -94,10 +124,10 @@ class Vnet:
         self._set(f"ipv4/neigh/{dev}/proxy_delay", "0")
         self.rtnl.route_replace(address, self.ifindex(dev))
         if not nic:
-            return Routed(dev, None, True)
+            return Routed(dev, None, True, None)
         self.rtnl.proxy_replace(address, self.ifindex(nic))
         forwarding = (self.proc_net / f"ipv4/conf/{nic}/forwarding").read_text().strip() == "1"
-        return Routed(dev, nic, forwarding)
+        return Routed(dev, nic, forwarding, self._steer(nic, address))
 
     def unroute(self, instance: str) -> List[str]:
         """Undo route() for every netdev of the instance; returns the addresses."""
@@ -106,6 +136,7 @@ class Vnet:
             for address in self.rtnl.host_routes(self.ifindex(dev)):
                 for proxied, nic in self.rtnl.proxies():
                     if proxied == address:
+                        self._unsteer(self.ifname(nic), address)
                         self.rtnl.proxy_del(address, nic)
                 self.rtnl.route_del(address, self.ifindex(dev))
                 addresses.append(address)
