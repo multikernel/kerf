@@ -20,8 +20,8 @@ from click.testing import CliRunner
 from kerf.kill import main as kill_main
 
 
-@pytest.fixture
-def spawn(monkeypatch):
+@pytest.fixture(name="spawn")
+def spawn_fixture(monkeypatch):
     monkeypatch.setattr(kill_main, "resolve_instance", lambda name, instance_id: ("guest", 3))
     api = Mock(spec=kill_main.instance)
     fd = 7
