@@ -80,3 +80,31 @@ def test_missing_kerf_init_is_reported(tmp_path, monkeypatch):
 
     with pytest.raises(InitrdError, match="Run 'make'"):
         kerf_init_archive()
+
+
+def bootconfig(text):
+    return text + len(text).to_bytes(4, "little") + sum(text).to_bytes(4, "little") + b"#BOOTCONFIG\n"
+
+
+@pytest.mark.usefixtures("binary")
+@pytest.mark.parametrize("size", [512, 513, 1023])
+def test_bootconfig_stays_at_the_end_of_the_initrd(tmp_path, size):
+    archives = bytes(range(1, 256))[:size % 255] * 3 + b"\x01" * size
+    text = b'androidboot.hardware = "virtio"\n'
+    path = tmp_path / "initrd.img"
+    path.write_bytes(archives + bootconfig(text))
+
+    fd = open_initrd_with_kerf_init(path)
+    with os.fdopen(fd, "rb") as result:
+        data = result.read()
+
+    # Found the way the kernel finds it: magic last, checksum and size before
+    assert data.endswith(b"#BOOTCONFIG\n") and len(data) % 4 == 0
+    found = int.from_bytes(data[-20:-16], "little")
+    kept = data[-20 - found:-20]
+    assert kept.rstrip(b"\0") == text
+    assert sum(kept) == int.from_bytes(data[-16:-12], "little")
+    before = data[:-20 - found]
+    start = len(archives) + -len(archives) % 4
+    assert before[:len(archives)] == archives
+    assert before[start:] == kerf_init_archive()
