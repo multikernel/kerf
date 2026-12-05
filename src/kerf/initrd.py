@@ -21,12 +21,12 @@ without the file having to be understood, or even decompressed.
 """
 
 import os
-import shutil
 
 from .data import KERF_INIT_PATH, get_init_binary_path
 from .exceptions import KerfError
 
 _ALIGNMENT = 4
+_BOOTCONFIG_MAGIC = b"#BOOTCONFIG\n"
 
 
 class InitrdError(KerfError):
@@ -56,21 +56,50 @@ def kerf_init_archive() -> bytes:
     )
 
 
+def _split_bootconfig(data: bytes):
+    """
+    Split an initrd into its archives and the bootconfig at its end, if any.
+
+    The kernel looks for a bootconfig at the very end of the initrd: the
+    text, its size and checksum as two little-endian words, then the magic.
+    """
+    footer = 8 + len(_BOOTCONFIG_MAGIC)
+    if not data.endswith(_BOOTCONFIG_MAGIC) or len(data) < footer:
+        return data, None
+    size = int.from_bytes(data[-footer:-footer + 4], "little")
+    if size + footer > len(data):
+        return data, None
+    cut = len(data) - footer - size
+    return data[:cut], (data[cut:cut + size], data[cut + size + 4:cut + size + 8])
+
+
+def with_kerf_init(data: bytes) -> bytes:
+    """An initrd with the kerf-init archive added, its bootconfig still last."""
+    archives, bootconfig = _split_bootconfig(data)
+    # The kernel takes an archive only at an aligned offset, and skips
+    # zeros on its way to one
+    out = _pad(archives) + kerf_init_archive()
+    if bootconfig is None:
+        return out
+    text, checksum = bootconfig
+    # As the bootconfig tool does, zeros in the text keep the end aligned.
+    # They count in the size and add nothing to the checksum.
+    text = _pad(text)
+    return out + text + len(text).to_bytes(4, "little") + checksum + _BOOTCONFIG_MAGIC
+
+
 def open_initrd_with_kerf_init(path) -> int:
     """
     Open an initrd for kexec_file_load with kerf-init added to it.
 
     Returns an anonymous in-memory file; the initrd itself is not modified.
     """
-    archive = kerf_init_archive()
+    with open(path, "rb") as initrd:
+        data = with_kerf_init(initrd.read())
     memfd = os.memfd_create("kerf-initrd")
     try:
-        with open(path, "rb") as initrd, open(memfd, "wb", closefd=False) as out:
-            shutil.copyfileobj(initrd, out)
-            # The kernel takes an archive only at an aligned offset, and
-            # skips zeros on its way to one
-            out.write(b"\0" * (-out.tell() % _ALIGNMENT))
-            out.write(archive)
+        with open(memfd, "wb", closefd=False) as out:
+            out.write(data)
         os.lseek(memfd, 0, os.SEEK_SET)
     except OSError:
         os.close(memfd)
