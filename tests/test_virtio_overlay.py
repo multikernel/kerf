@@ -38,6 +38,12 @@ def test_rng_kind():
     assert fdt.getprop(node, "queues").as_uint32() == 1
 
 
+def test_snd_kind():
+    fdt, node = _virtio_node(["snd"], "snd")
+    assert fdt.getprop(node, "device-id").as_uint32() == 25
+    assert fdt.getprop(node, "queues").as_uint32() == 4
+
+
 def test_named_devices():
     for name in ("keyboard", "pointer"):
         fdt, node = _virtio_node(["input:keyboard", "input:pointer"], name)

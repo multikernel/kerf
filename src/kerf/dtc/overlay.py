@@ -54,10 +54,10 @@ def _shrink_regions(regions: List[Tuple[int, int]], remove_bytes: int) -> List[T
     return taken
 
 
-VIRTIO_IDS = {"net": 1, "blk": 2, "console": 3, "fs": 26, "rng": 4, "gpu": 16, "input": 18}
-VIRTIO_QUEUES = {"net": 2, "blk": 1, "console": 2, "fs": 2, "rng": 1, "gpu": 2, "input": 2}
+VIRTIO_IDS = {"net": 1, "blk": 2, "console": 3, "fs": 26, "rng": 4, "gpu": 16, "input": 18, "snd": 25}
+VIRTIO_QUEUES = {"net": 2, "blk": 1, "console": 2, "fs": 2, "rng": 1, "gpu": 2, "input": 2, "snd": 4}
 # Served by a process, which asks the kernel for its device by this name
-VIRTIO_NAMED_KINDS = {"rng", "gpu", "input"}
+VIRTIO_NAMED_KINDS = {"rng", "gpu", "input", "snd"}
 VIRTIO_NAME_MAX = 15
 
 
