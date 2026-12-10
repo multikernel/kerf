@@ -21,6 +21,23 @@ from ..models import GlobalDeviceTree, ValidationResult
 from ..topology import format_cpu_id
 
 
+def _cpu_range(cpus: List[int]) -> str:
+    if not cpus:
+        return "none"
+    return f"{format_cpu_id(cpus[0])}-{format_cpu_id(cpus[-1])}"
+
+
+def _percent(part: float, whole: float) -> str:
+    """A pool may hold no CPUs or no memory, as --cpus=none and --memory=none ask."""
+    return f"{part / whole * 100:.0f}%" if whole else "n/a"
+
+
+def _cpu_summary(cpus: List[int], total: int) -> str:
+    if not cpus:
+        return "none"
+    return f"{_cpu_range(cpus)} ({len(cpus)} CPUs, {_percent(len(cpus), total)})"
+
+
 class ValidationReporter:
     """Generates validation reports in various formats."""
 
@@ -106,18 +123,9 @@ class ValidationReporter:
 
         # CPU information
         cpus = tree.hardware.cpus
-        host_count = len(cpus.host_reserved)
-        available_count = len(cpus.available)
-        host_percent = (host_count / cpus.total) * 100
-        memory_pool_percent = (available_count / cpus.total) * 100
-
         lines.append(f"  CPUs: {cpus.total} total")
-        lines.append(
-            f"    Host reserved: {format_cpu_id(cpus.host_reserved[0])}-{format_cpu_id(cpus.host_reserved[-1])} ({host_count} CPUs, {host_percent:.0f}%)"
-        )
-        lines.append(
-            f"    Memory pool: {format_cpu_id(cpus.available[0])}-{format_cpu_id(cpus.available[-1])} ({available_count} CPUs, {memory_pool_percent:.0f}%)"
-        )
+        lines.append(f"    Host reserved: {_cpu_summary(cpus.host_reserved, cpus.total)}")
+        lines.append(f"    Memory pool: {_cpu_summary(cpus.available, cpus.total)}")
 
         # Memory information
         memory = tree.hardware.memory
@@ -126,11 +134,8 @@ class ValidationReporter:
         memory_pool_gb = memory.memory_pool_bytes / (1024**3)
         # total_bytes is 0 when the tree only carries pool chunks read back
         # from the kernel, not a system-wide total.
-        if memory.total_bytes:
-            host_mem_percent = f"{(memory.host_reserved_bytes / memory.total_bytes) * 100:.0f}%"
-            memory_pool_mem_percent = f"{(memory.memory_pool_bytes / memory.total_bytes) * 100:.0f}%"
-        else:
-            host_mem_percent = memory_pool_mem_percent = "n/a"
+        host_mem_percent = _percent(memory.host_reserved_bytes, memory.total_bytes)
+        memory_pool_mem_percent = _percent(memory.memory_pool_bytes, memory.total_bytes)
 
         lines.append(f"  Memory: {total_gb:.0f}GB total")
         lines.append(f"    Host reserved: {host_gb:.0f}GB ({host_mem_percent})")
@@ -168,21 +173,17 @@ class ValidationReporter:
 
             # CPU allocation
             cpu_count = len(instance.resources.cpus)
-            cpu_range = (
-                f"{format_cpu_id(instance.resources.cpus[0])}-{format_cpu_id(instance.resources.cpus[-1])}"
-                if instance.resources.cpus
-                else "none"
-            )
-            cpu_percent = (cpu_count / len(tree.hardware.cpus.available)) * 100
-            lines.append(f"    CPUs: {cpu_range} ({cpu_count} CPUs, {cpu_percent:.0f}% of pool)")
+            cpu_range = _cpu_range(instance.resources.cpus)
+            cpu_percent = _percent(cpu_count, len(tree.hardware.cpus.available))
+            lines.append(f"    CPUs: {cpu_range} ({cpu_count} CPUs, {cpu_percent} of pool)")
 
             # Memory allocation
             memory_gb = instance.resources.memory_bytes / (1024**3)
-            memory_percent = (
-                instance.resources.memory_bytes / tree.hardware.memory.memory_pool_bytes
-            ) * 100
+            memory_percent = _percent(
+                instance.resources.memory_bytes, tree.hardware.memory.memory_pool_bytes
+            )
             lines.append(
-                f"    Memory: {memory_gb:.0f}GB at {hex(instance.resources.memory_base)} ({memory_percent:.0f}% of pool)"
+                f"    Memory: {memory_gb:.0f}GB at {hex(instance.resources.memory_base)} ({memory_percent} of pool)"
             )
 
             # Device allocation
@@ -214,17 +215,17 @@ class ValidationReporter:
         available_cpus = len(tree.hardware.cpus.available)
         memory_pool_bytes = tree.hardware.memory.memory_pool_bytes
 
-        cpu_percent = (total_cpus_allocated / available_cpus) * 100
-        memory_percent = (total_memory_allocated / memory_pool_bytes) * 100
+        cpu_percent = _percent(total_cpus_allocated, available_cpus)
+        memory_percent = _percent(total_memory_allocated, memory_pool_bytes)
 
         lines.append(
-            f"  CPUs: {total_cpus_allocated}/{available_cpus} allocated ({cpu_percent:.0f}%), {available_cpus - total_cpus_allocated} free"
+            f"  CPUs: {total_cpus_allocated}/{available_cpus} allocated ({cpu_percent}), {available_cpus - total_cpus_allocated} free"
         )
 
         memory_gb_allocated = total_memory_allocated / (1024**3)
         memory_gb_total = memory_pool_bytes / (1024**3)
         lines.append(
-            f"  Memory: {memory_gb_allocated:.0f}/{memory_gb_total:.0f} GB allocated ({memory_percent:.0f}%), {memory_gb_total - memory_gb_allocated:.0f} GB free"
+            f"  Memory: {memory_gb_allocated:.0f}/{memory_gb_total:.0f} GB allocated ({memory_percent}), {memory_gb_total - memory_gb_allocated:.0f} GB free"
         )
 
         # Device utilization

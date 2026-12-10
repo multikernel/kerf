@@ -148,6 +148,18 @@ def test_reporter_zero_total_bytes():
     assert "n/a" in report
 
 
+def test_reporter_no_pool_cpus():
+    """kerf init --cpus=none asks for memory only; the report must not index an empty CPU list."""
+    tree = create_test_tree()
+    tree.hardware.cpus.available = []
+    tree.instances = {}
+
+    result = MultikernelValidator().validate(tree)
+    report = ValidationReporter().generate_report(result, tree, verbose=True)
+
+    assert "Memory pool: none" in report
+
+
 def test_extraction():
     """Test instance extraction functionality."""
     print("\n=== Testing Instance Extraction ===")
