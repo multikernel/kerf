@@ -32,7 +32,10 @@ from .vmlinuz import (
     ELF_MAGIC,
     VmlinuzError,
     compression_format,
+    decompress_image,
     is_bzimage,
+    is_compressed_image,
+    is_flat_image,
     payload_compression,
 )
 
@@ -113,6 +116,20 @@ def inspect_kernel_image(path) -> dict:
     elif data.startswith(ELF_MAGIC):
         info["format"] = "vmlinux"
         info["version"] = _vmlinux_version(data)
+    elif is_flat_image(data):
+        info["format"] = "Image"
+        info["version"] = _vmlinux_version(data)
+    elif is_compressed_image(data):
+        info["compression"] = compression_format(data)
+        try:
+            image = decompress_image(data)
+        except VmlinuzError:
+            return info
+        if is_flat_image(image):
+            info["format"] = "Image"
+        elif image.startswith(ELF_MAGIC):
+            info["format"] = "vmlinux"
+        info["version"] = _vmlinux_version(image)
     return info
 
 

@@ -36,7 +36,13 @@ from ..instance import KEXEC_FILE_DEBUG, busy_note, load_image
 from ..lockdown import image_supports_lockdown
 from ..utils import resolve_instance
 from ..signature import kexec_signatures_enforced
-from ..vmlinuz import BZIMAGE_HEADER_SIZE, VmlinuzError, is_bzimage, open_kernel_fd
+from ..vmlinuz import (
+    BZIMAGE_HEADER_SIZE,
+    VmlinuzError,
+    is_bzimage,
+    is_compressed_image,
+    open_kernel_fd,
+)
 
 
 # What a spawn kernel cannot do without, per architecture. On arm64 the host
@@ -109,6 +115,10 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     before loading, since the kernel side only accepts ELF images. Note that
     an extracted vmlinux carries no signature, so this will not work on
     hosts enforcing kexec signature verification (Secure Boot lockdown).
+
+    On arm64 and RISC-V the kernel is a flat Image, and one compressed as a
+    whole (Image.gz, which is what /boot/vmlinuz is there) is unpacked in
+    userspace the same way.
 
     The command line built here is what kerf start begins with for every
     run; it adds the console and what its own options ask for, such as
@@ -307,13 +317,16 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         if verbose:
             click.echo(f"Command line: {cmdline_str if cmdline_str else '(empty)'}")
 
-        # Open kernel file, extracting the embedded vmlinux if it is a
-        # bzImage, since the kexec ELF loader only accepts vmlinux
+        # Open kernel file, unpacking it first if it is compressed: the
+        # kexec loaders take an ELF vmlinux or a flat Image only
         try:
             with open(kernel_path, "rb") as f:
-                kernel_is_bzimage = is_bzimage(f.read(BZIMAGE_HEADER_SIZE))
+                kernel_head = f.read(BZIMAGE_HEADER_SIZE)
+            kernel_is_bzimage = is_bzimage(kernel_head)
             if kernel_is_bzimage and verbose:
                 click.echo("bzImage detected, extracting embedded vmlinux")
+            if is_compressed_image(kernel_head) and verbose:
+                click.echo("Compressed kernel image detected, unpacking it")
             if kernel_is_bzimage and kexec_signatures_enforced():
                 click.echo(
                     "Warning: this host enforces kernel signatures, and a bzImage is "

@@ -270,10 +270,12 @@ def _display_kernel_metadata(metadata: Dict, verbose: bool = False):
         if compression:
             detail = f"{compression} compressed, {detail}"
         click.echo(f"    {'Format':15} bzImage ({detail})")
-    elif image_format == "vmlinux":
-        click.echo(f"    {'Format':15} vmlinux (ELF)")
     elif image_format:
-        click.echo(f"    {'Format':15} {image_format}")
+        detail = ["ELF"] if image_format == "vmlinux" else []
+        if kernel.get("compression"):
+            detail.append(f"{kernel['compression']} compressed, unpacked at load")
+        suffix = f" ({', '.join(detail)})" if detail else ""
+        click.echo(f"    {'Format':15} {image_format}{suffix}")
     if kernel.get("version"):
         click.echo(f"    {'Version':15} {kernel['version']}")
     initrd = metadata.get("initrd")

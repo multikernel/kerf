@@ -13,13 +13,16 @@
 # limitations under the License.
 
 """
-bzImage (vmlinuz) detection and embedded vmlinux extraction.
+Compressed kernel image (vmlinuz) detection and unpacking.
 
 On x86 the bzImage payload is the original ELF vmlinux, stripped but
 otherwise intact (arch/x86/boot/compressed/Makefile uses plain objcopy,
 not -O binary), so decompressing it yields an image the kexec ELF
 loader accepts directly. This is the same trick the kernel's own
 scripts/extract-vmlinux relies on.
+
+On arm64 and RISC-V the installed kernel is a flat Image compressed as a
+whole, and unpacking it yields the Image the kexec loader takes.
 """
 
 import bz2
@@ -46,6 +49,12 @@ BZIMAGE_PAYLOAD_OFFSET = 0x248
 BZIMAGE_PAYLOAD_LENGTH = 0x24C
 BZIMAGE_HEADER_SIZE = 0x250
 
+# arm64 and RISC-V boot a flat Image; both keep a magic at this offset of
+# its header (Documentation/arch/{arm64/booting,riscv/boot-image-header}.rst)
+IMAGE_MAGIC_OFFSET = 56
+IMAGE_MAGICS = (b"ARM\x64", b"RSC\x05")
+IMAGE_HEADER_SIZE = 64
+
 LZ4_LEGACY_MAGIC = b"\x02\x21\x4c\x18"
 # A legacy LZ4 block holds at most this much data
 LZ4_LEGACY_BLOCK_SIZE = 8 << 20
@@ -54,6 +63,23 @@ LZ4_LEGACY_BLOCK_SIZE = 8 << 20
 def is_bzimage(data: bytes) -> bool:
     """Check for the x86 boot protocol magic in a kernel image."""
     return data[BZIMAGE_MAGIC:BZIMAGE_MAGIC + 4] == b"HdrS"
+
+
+def is_flat_image(data: bytes) -> bool:
+    """Check for the header of an arm64 or RISC-V Image."""
+    return data[IMAGE_MAGIC_OFFSET:IMAGE_MAGIC_OFFSET + 4] in IMAGE_MAGICS
+
+
+def is_compressed_image(data: bytes) -> bool:
+    """
+    Check for a kernel compressed as one file.
+
+    That is how arm64 and RISC-V install theirs: /boot/vmlinuz is Image.gz
+    there, for a boot loader to unpack, and nothing in the kernel does.
+    """
+    if data.startswith(ELF_MAGIC) or is_bzimage(data) or is_flat_image(data):
+        return False
+    return compression_format(data) is not None
 
 
 def _gunzip(payload: bytes) -> bytes:
@@ -212,20 +238,30 @@ def extract_vmlinux(data: bytes) -> bytes:
     return vmlinux[:_elf_size(vmlinux)]
 
 
+def decompress_image(data: bytes) -> bytes:
+    """Unpack a kernel compressed as one file, such as Image.gz."""
+    return _decompress(data)
+
+
 def open_kernel_fd(path) -> int:
     """
     Open a kernel image for kexec_file_load.
 
-    An ELF vmlinux is opened directly. A bzImage is decompressed and the
-    embedded vmlinux is returned as an anonymous in-memory file.
+    An ELF vmlinux or a flat Image is opened directly. A bzImage is
+    decompressed and the embedded vmlinux is returned as an anonymous
+    in-memory file, and so is what a compressed Image unpacks to.
     """
     with open(path, "rb") as f:
         head = f.read(BZIMAGE_HEADER_SIZE)
-        if not is_bzimage(head):
+        if is_bzimage(head):
+            unpack = extract_vmlinux
+        elif is_compressed_image(head):
+            unpack = decompress_image
+        else:
             return os.open(str(path), os.O_RDONLY)
         data = head + f.read()
 
-    vmlinux = extract_vmlinux(data)
+    vmlinux = unpack(data)
     memfd = os.memfd_create("kerf-vmlinux")
     try:
         os.write(memfd, vmlinux)

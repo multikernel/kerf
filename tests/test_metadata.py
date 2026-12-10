@@ -28,7 +28,7 @@ from kerf.metadata import (
     load_instance_metadata,
     save_instance_metadata,
 )
-from tests.test_vmlinuz import make_bzimage, make_elf64
+from tests.test_vmlinuz import make_bzimage, make_elf64, make_flat_image
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +93,23 @@ class TestInspectKernelImage:
         path.write_bytes(make_bzimage(gzip.compress(make_elf64())))
 
         assert inspect_kernel_image(path)["version"] is None
+
+    def test_compressed_image(self, tmp_path):
+        path = tmp_path / "vmlinuz"
+        path.write_bytes(gzip.compress(make_flat_image()))
+
+        info = inspect_kernel_image(path)
+        assert info["format"] == "Image"
+        assert info["compression"] == "gzip"
+        assert info["version"] == "7.0.0-test"
+
+    def test_flat_image(self, tmp_path):
+        path = tmp_path / "Image"
+        path.write_bytes(make_flat_image())
+
+        info = inspect_kernel_image(path)
+        assert info["format"] == "Image"
+        assert info["compression"] is None
 
     def test_vmlinux_with_banner(self, tmp_path):
         banner = b"Linux version 6.17.9-test (gcc 14) #1 SMP\n"

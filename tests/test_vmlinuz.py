@@ -29,8 +29,14 @@ from kerf.vmlinuz import (
     VmlinuzError,
     extract_vmlinux,
     is_bzimage,
+    is_compressed_image,
     open_kernel_fd,
 )
+
+
+def make_flat_image(magic: bytes = b"RSC\x05") -> bytes:
+    """Build a flat Image: a 64-byte header with the magic at offset 56."""
+    return b"MZ" + bytes(54) + magic + bytes(4) + b"Linux version 7.0.0-test\n"
 
 
 def make_elf64(body: bytes = b"kernel code segment") -> bytes:
@@ -238,3 +244,37 @@ class TestOpenKernelFd:
             assert os.read(fd, len(elf) + 1) == elf
         finally:
             os.close(fd)
+
+    def test_compressed_image_is_unpacked_to_memfd(self, tmp_path):
+        image = make_flat_image()
+        path = tmp_path / "vmlinuz"
+        path.write_bytes(gzip.compress(image))
+
+        fd = open_kernel_fd(path)
+        try:
+            assert os.read(fd, len(image) + 1) == image
+        finally:
+            os.close(fd)
+
+    def test_flat_image_passthrough(self, tmp_path):
+        # A RISC-V Image without EFI begins with a jump; what follows it
+        # here would read as the 2-byte lzma magic at offset 0 otherwise
+        image = b"\x5d\x00" + make_flat_image()[2:]
+        path = tmp_path / "Image"
+        path.write_bytes(image)
+
+        fd = open_kernel_fd(path)
+        try:
+            assert os.read(fd, len(image) + 1) == image
+        finally:
+            os.close(fd)
+
+
+class TestIsCompressedImage:
+    def test_detects_gzip_image(self):
+        assert is_compressed_image(gzip.compress(make_flat_image()))
+
+    def test_rejects_what_needs_no_unpacking(self):
+        assert not is_compressed_image(make_elf64())
+        assert not is_compressed_image(make_flat_image())
+        assert not is_compressed_image(make_bzimage(gzip.compress(make_elf64())))
