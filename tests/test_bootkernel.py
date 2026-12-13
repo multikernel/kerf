@@ -179,3 +179,37 @@ def test_image_without_a_kernel_is_rejected(monkeypatch, tmp_path):
     with pytest.raises(BootKernelError, match="No kernel"):
         bootkernel.open_kernel(image)
     assert log == [("mount", "/dev/p2"), ("umount", "/dev/p2")]
+
+
+@needs_memfd
+def test_copy_survives_short_writes(monkeypatch, tmp_path):
+    path = touch(tmp_path, "k", data=b"0123456789" * 100) / "k"
+    real_write = os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: real_write(fd, bytes(data[:7])))
+    src = os.open(path, os.O_RDONLY)
+    try:
+        memfd = bootkernel.copy_to_memfd(src)
+    finally:
+        os.close(src)
+    try:
+        assert os.pread(memfd, 2000, 0) == b"0123456789" * 100
+    finally:
+        os.close(memfd)
+
+
+@needs_memfd
+def test_failed_copy_is_a_boot_kernel_error_and_leaks_no_fd(monkeypatch, tmp_path):
+    path = touch(tmp_path, "k") / "k"
+    src = os.open(path, os.O_RDONLY)
+
+    def broken(*_args):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(os, "pread", broken)
+    before = len(os.listdir("/proc/self/fd"))
+    try:
+        with pytest.raises(BootKernelError, match="Cannot read the kernel"):
+            bootkernel.copy_to_memfd(src)
+    finally:
+        os.close(src)
+    assert len(os.listdir("/proc/self/fd")) == before - 1

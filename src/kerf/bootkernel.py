@@ -18,7 +18,7 @@ Locating the kernel of a VM image.
 The search follows the layouts of the common distributions: the root
 filesystem first, then the other partitions of the image, where /boot
 often lives. Where several kernels are installed, the highest version
-wins.
+within the first location that has one wins.
 """
 
 import contextlib
@@ -105,7 +105,13 @@ def find_kernel(root: str, layouts: List[Layout]) -> Optional[str]:
     return None
 
 
-def _copy_to_memfd(fd: int) -> int:
+def _in_memory(fd: int) -> bool:
+    """Whether fd is an anonymous in-memory file, which holds no mount busy."""
+    return os.readlink(f"/proc/self/fd/{fd}").startswith("/memfd:")
+
+
+def copy_to_memfd(fd: int) -> int:
+    """Copy a file into an anonymous in-memory file and return that."""
     memfd = os.memfd_create("kerf-kernel")
     try:
         offset = 0
@@ -113,23 +119,29 @@ def _copy_to_memfd(fd: int) -> int:
             chunk = os.pread(fd, _COPY_SIZE, offset)
             if not chunk:
                 break
-            os.write(memfd, chunk)
             offset += len(chunk)
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(memfd, view):]
         os.lseek(memfd, 0, os.SEEK_SET)
-    except OSError:
+    except OSError as e:
         os.close(memfd)
-        raise
+        raise BootKernelError(f"Cannot read the kernel: {e}") from e
     return memfd
 
 
 def _open(path: str, mountpoint: str) -> Tuple[int, str]:
     """Open a kernel so that it stays readable after its mount is gone."""
-    fd = open_kernel_fd(path)
-    if os.fstat(fd).st_dev != os.stat(mountpoint).st_dev:
-        return fd, os.path.relpath(path, mountpoint)
+    name = os.path.relpath(path, mountpoint)
+    try:
+        fd = open_kernel_fd(path)
+    except OSError as e:
+        raise BootKernelError(f"Cannot open {name}: {e}") from e
+    if _in_memory(fd):
+        return fd, name
     # Still a file of the image: it would keep the mount busy
     try:
-        return _copy_to_memfd(fd), os.path.relpath(path, mountpoint)
+        return copy_to_memfd(fd), name
     finally:
         os.close(fd)
 
