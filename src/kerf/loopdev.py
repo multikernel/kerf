@@ -45,9 +45,10 @@ MS_RDONLY = 1
 MS_NOSUID = 2
 MS_NODEV = 4
 MS_NOEXEC = 8
+MNT_DETACH = 2
 
 # Journal replay needs a writable device, so skip it on read-only mounts.
-_MOUNT_OPTS = {"ext4": b"noload", "xfs": b"norecovery", "btrfs": None, "vfat": None}
+_MOUNT_OPTS = {"ext4": b"noload", "xfs": b"norecovery,nouuid", "btrfs": None, "vfat": None}
 
 
 class LoopMountError(KerfError):
@@ -94,12 +95,21 @@ def mount_readonly(source: str, target: str, fstype: str) -> None:
             f"Failed to mount {source} ({fstype}) on {target}: {os.strerror(err)}")
 
 
-def umount(target: str) -> None:
+def umount(target: str, flags: int = 0) -> None:
+    """Unmount target; MNT_DETACH detaches it lazily if it is busy."""
     libc = _get_libc()
     libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
-    if libc.umount2(target.encode(), 0) < 0:
+    if libc.umount2(target.encode(), flags) < 0:
         err = ctypes.get_errno()
         raise LoopMountError(f"Failed to unmount {target}: {os.strerror(err)}")
+
+
+def _release(target: str) -> None:
+    """Unmount target, lazily if something still holds it."""
+    try:
+        umount(target)
+    except LoopMountError:
+        umount(target, MNT_DETACH)
 
 
 @contextlib.contextmanager
@@ -113,7 +123,7 @@ def mount_device(dev: str, fstype: Optional[str] = None) -> Generator[str, None,
         try:
             yield mnt
         finally:
-            umount(mnt)
+            _release(mnt)
 
 
 class LoopDevice:
@@ -125,7 +135,10 @@ class LoopDevice:
         self._fd = -1
 
     def __enter__(self) -> "LoopDevice":
-        backing_fd = os.open(self.backing, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            backing_fd = os.open(self.backing, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError as e:
+            raise LoopMountError(f"Cannot open {self.backing}: {e}") from e
         try:
             ctl = os.open("/dev/loop-control", os.O_RDWR | os.O_CLOEXEC)
         except OSError as e:
@@ -133,9 +146,12 @@ class LoopDevice:
             raise LoopMountError(f"Cannot open /dev/loop-control (root needed?): {e}") from e
         try:
             for _ in range(10):  # another process may take the device first
-                num = fcntl.ioctl(ctl, LOOP_CTL_GET_FREE)
-                dev = f"/dev/loop{num}"
-                fd = os.open(dev, os.O_RDWR | os.O_CLOEXEC)
+                try:
+                    num = fcntl.ioctl(ctl, LOOP_CTL_GET_FREE)
+                    dev = f"/dev/loop{num}"
+                    fd = os.open(dev, os.O_RDWR | os.O_CLOEXEC)
+                except OSError as e:
+                    raise LoopMountError(f"Cannot get a loop device: {e}") from e
                 try:
                     fcntl.ioctl(fd, LOOP_SET_FD, backing_fd)
                 except OSError as e:
