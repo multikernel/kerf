@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 import click
 
-from ..runtime import DeviceTreeManager
+from ..runtime import DeviceTreeManager, instance_cpus
 from ..dtc.parser import DeviceTreeParser, is_dts_text
 from ..dtc.overlay import virtio_addresses, virtio_nodes
 from ..models import Instance, InstanceResources
@@ -38,7 +38,7 @@ from ..resources import (
     free_bytes_by_node,
     known_cpu_ids,
 )
-from ..placement import cpu_list_warnings, cpu_owners, node_of_cpus, pick_cores
+from ..placement import SMT_UNKNOWN, cpu_list_warnings, cpu_owners, node_of_cpus, pick_cores
 from ..exceptions import ValidationError, KernelInterfaceError, ResourceError, ParseError
 from ..topology import cpu_id_name, format_cpu_id, format_cpu_ids, read_topology
 
@@ -260,6 +260,8 @@ def place_cpus(tree, cpu_ranges, cores: Optional[int], node: Optional[int],
     memory_known = any(n >= 0 for n in free_memory)
 
     if cores is not None:
+        if not topo.smt_known:
+            warnings.append(SMT_UNKNOWN)
         placement = pick_cores(topo, universe, get_available_cpus(tree), tree.hardware.cpus.kinds,
                                free_memory, cores, memory_bytes, node)
         return placement.cpus, placement.node if memory_known else None
@@ -272,7 +274,7 @@ def place_cpus(tree, cpu_ranges, cores: Optional[int], node: Optional[int],
                 f"{cpu_id_name()}s {format_cpu_ids(off)} are on node {topo.node(off[0])}, not node {node}"
             )
     home = node if node is not None else node_of_cpus(topo, cpu_list)
-    owners = {cpu: who for cpu, who in cpu_owners(tree).items() if cpu not in cpu_list}
+    owners = {cpu: who for cpu, who in cpu_owners(tree, instance_cpus()).items() if cpu not in cpu_list}
     warnings.extend(cpu_list_warnings(topo, universe, cpu_list, owners, home))
     if home is None or not memory_known:
         return cpu_list, None
@@ -527,6 +529,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         manager = DeviceTreeManager()
 
         warnings: List[str] = []
+        chosen = {}
 
         # Define operation to create instance
         def create_instance_operation(current):
@@ -588,6 +591,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
             # Add to modified state
             modified.instances[name] = instance
+            chosen["resources"] = resources
 
             return modified
 
@@ -632,6 +636,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
             _warn(warnings)
             click.echo(f"✓ Created instance '{name}' (transaction {tx_id})")
+            _echo_placement(chosen["resources"])
             for index, address in virtio_addresses(virtio_kinds).items():
                 _route(name, index, address)
             if verbose:

@@ -514,3 +514,31 @@ class DeviceTreeManager:
         """
         instance_dir = Path(f"/sys/fs/multikernel/instances/{name}")
         return instance_dir.exists() and instance_dir.is_dir()
+
+
+INSTANCES_DIR = "/sys/fs/multikernel/instances"
+
+
+def list_instance_names(instances_dir: str = INSTANCES_DIR) -> List[str]:
+    """Names of the instances the kernel currently holds."""
+    path = Path(instances_dir)
+    if not path.exists():
+        return []
+    try:
+        return sorted(child.name for child in path.iterdir() if child.is_dir())
+    except OSError:
+        return []
+
+
+def instance_cpus() -> Dict[int, str]:
+    """Map each CPU an instance holds to the name of that instance."""
+    manager = DeviceTreeManager()
+    owners: Dict[int, str] = {}
+    for name in list_instance_names():
+        try:
+            instance = manager.read_instance(name)
+        except (KernelInterfaceError, ParseError):
+            continue
+        for cpu in instance.resources.cpus:
+            owners[cpu] = name
+    return owners

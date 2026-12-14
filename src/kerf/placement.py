@@ -25,10 +25,13 @@ from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .exceptions import ResourceError
-from .resources import known_cpu_ids
+from .resources import get_available_cpus, known_cpu_ids
 from .topology import format_cpu_id, format_cpu_ids
 
 HOST = "host"
+OTHER_INSTANCE = "another instance"
+SMT_UNKNOWN = ("SMT siblings are unknown, so each CPU counts as a core "
+               "and a core may end up shared")
 
 
 @dataclass(frozen=True)
@@ -153,13 +156,25 @@ def pick_cores(topo, universe: Set[int], free: Set[int], kinds: Dict[int, int],
     return Placement(node=best[0], cpus=_choose(topo, universe, eligible[best], count))
 
 
-def cpu_owners(tree) -> Dict[int, str]:
-    """Who holds each CPU that is not free in the pool: an instance, or the host."""
+def cpu_owners(tree, lent: Dict[int, str]) -> Dict[int, str]:
+    """
+    Who holds each CPU that is not free in the pool: an instance, or the host.
+
+    Args:
+        tree: The pool; the kernel's root read-back lists no instances
+        lent: CPU to instance name, for the instances the kernel lists
+
+    Returns:
+        Owner of every CPU that is not free; a lent CPU of an instance not
+        in lent is held by OTHER_INSTANCE
+    """
     pool = set(tree.hardware.cpus.available) | set(tree.hardware.cpus.unclaimed)
     owners = {cpu: HOST for cpu in known_cpu_ids(tree) - pool}
+    owners.update({cpu: OTHER_INSTANCE for cpu in pool - get_available_cpus(tree)})
     for name, instance in tree.instances.items():
         for cpu in instance.resources.cpus:
             owners[cpu] = name
+    owners.update(lent)
     return owners
 
 

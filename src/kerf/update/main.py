@@ -34,7 +34,15 @@ from ..dtc.parser import DeviceTreeParser
 from ..exceptions import KernelInterfaceError, ParseError, ResourceError, ValidationError
 from ..init.main import spec_is_empty
 from ..models import HardwareInventory
-from ..placement import cpu_list_warnings, cpu_owners, grow_cores, partial_cores, shrink_cores
+from ..placement import (
+    SMT_UNKNOWN,
+    cpu_list_warnings,
+    cpu_owners,
+    grow_cores,
+    node_of_cpus,
+    partial_cores,
+    shrink_cores,
+)
 from ..resources import (
     find_free_range_from_iomem,
     get_available_cpus,
@@ -44,7 +52,7 @@ from ..resources import (
     known_cpu_ids,
     validate_cpu_allocation,
 )
-from ..runtime import DeviceTreeManager
+from ..runtime import DeviceTreeManager, instance_cpus
 from ..topology import format_cpu_id, format_cpu_ids, read_topology
 from ..utils import get_instance_id_from_name
 
@@ -99,7 +107,7 @@ def memory_add_base(name: str, old_instance, new_instance, tree) -> Optional[int
     return base
 
 
-def resize_cores(name: str, tree, held: List[int], cores: int) -> List[int]:
+def resize_cores(name: str, tree, held: List[int], cores: int, warnings: List[str]) -> List[int]:
     """
     An instance's CPUs once it holds this many whole cores on its node.
 
@@ -107,6 +115,8 @@ def resize_cores(name: str, tree, held: List[int], cores: int) -> List[int]:
         ResourceError: If it holds part of a core, or its node lacks free cores
     """
     topo = read_topology()
+    if not topo.smt_known:
+        warnings.append(SMT_UNKNOWN)
     universe = known_cpu_ids(tree)
     partial = partial_cores(topo, universe, held)
     if partial:
@@ -119,6 +129,8 @@ def resize_cores(name: str, tree, held: List[int], cores: int) -> List[int]:
         return shrink_cores(topo, held, cores)
     if cores > have:
         node, _ = home_chunks(name, tree)
+        if node is None:
+            node = node_of_cpus(topo, held)
         return grow_cores(topo, universe, get_available_cpus(tree), tree.hardware.cpus.kinds,
                           held, cores, node)
     return list(held)
@@ -128,7 +140,7 @@ def placement_warnings(name: str, tree, instance_node_name: str, cpu_list: List[
     """What a hand-picked CPU list for an instance leaves off its node or splits."""
     topo = read_topology()
     node, _ = home_chunks(name, tree)
-    owners = {cpu: who for cpu, who in cpu_owners(tree).items()
+    owners = {cpu: who for cpu, who in cpu_owners(tree, instance_cpus()).items()
               if who != instance_node_name and cpu not in cpu_list}
     return cpu_list_warnings(topo, known_cpu_ids(tree), cpu_list, owners, node)
 
@@ -310,7 +322,7 @@ def update(
 
             cpu_list = None
             if cores is not None:
-                cpu_list = resize_cores(name, modified, existing_instance.resources.cpus, cores)
+                cpu_list = resize_cores(name, modified, existing_instance.resources.cpus, cores, warnings)
             elif cpu_ranges is not None:
                 cpu_list = expand_cpu_ranges(cpu_ranges, known_cpu_ids(modified))
                 warnings.extend(placement_warnings(name, modified, instance_node_name, cpu_list))
