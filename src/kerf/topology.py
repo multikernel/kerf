@@ -26,13 +26,16 @@ import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 NODE_ROOT = "/sys/devices/system/node"
 CPUINFO = "/proc/cpuinfo"
 CPU_ROOT = "/sys/devices/system/cpu"
 MADT = "/sys/firmware/acpi/tables/APIC"
 SRAT = "/sys/firmware/acpi/tables/SRAT"
+DT_ROOT = "/sys/firmware/devicetree/base"
+MEMORY_ROOT = "/sys/devices/system/memory"
+CPUID_DEV = "/dev/cpu/0/cpuid"
 
 # ACPI MADT: the table header, and the GICC entry that describes an arm64 CPU
 MADT_HEADER_SIZE = 44
@@ -48,7 +51,13 @@ SRAT_X2APIC = 2
 SRAT_GICC = 3
 SRAT_ENABLED = 1
 
+CPUID_LEVEL_SMT = 1
+MPIDR_MT = 1 << 24
+
 _NODE_DIR = re.compile(r"^node(\d+)$")
+_MEMORY_DIR = re.compile(r"^memory(\d+)$")
+_CORE_DIR = re.compile(r"^core\d+$")
+_THREAD_DIR = re.compile(r"^thread\d+$")
 
 
 def cpu_id_name() -> str:
@@ -286,47 +295,257 @@ def _int_or_none(value: str) -> Optional[int]:
         return None
 
 
-def cpu_numa_nodes(
-    node_root: str = NODE_ROOT,
-    cpuinfo_path: str = CPUINFO,
-    cpu_root: str = CPU_ROOT,
-    madt_path: str = MADT,
-) -> Dict[int, int]:
-    """
-    Map physical CPU id to NUMA node for every CPU the host still reports.
+@dataclass(frozen=True)
+class HostPaths:
+    """Where the host describes its CPUs; tests point these at fakes."""
 
-    Args:
-        node_root: Path to read instead of /sys/devices/system/node
-        cpuinfo_path: Path to read instead of /proc/cpuinfo
-        cpu_root: Path to read instead of /sys/devices/system/cpu
-        madt_path: Path to read instead of /sys/firmware/acpi/tables/APIC
+    cpuinfo: str = CPUINFO
+    cpu_root: str = CPU_ROOT
+    node_root: str = NODE_ROOT
+    madt: str = MADT
+    srat: str = SRAT
+    dt_root: str = DT_ROOT
+    memory_root: str = MEMORY_ROOT
+    cpuid_dev: str = CPUID_DEV
 
-    Returns:
-        Mapping of physical CPU id to NUMA node, empty if the topology is unreadable
-    """
-    apic_of = logical_to_physical(cpuinfo_path, cpu_root, madt_path)
-    if not apic_of:
-        return {}
 
+class Topology:
+    """The NUMA node and SMT core of every CPU the host or its firmware knows."""
+
+    def __init__(self, source: str, nodes: Dict[int, int], core_of: Callable[[int], int],
+                 smt_known: bool, default_node: Optional[int] = None):
+        self.source = source
+        self.smt_known = smt_known
+        self._nodes = nodes
+        self._core_of = core_of
+        self._default_node = default_node
+
+    def node(self, cpu: int) -> Optional[int]:
+        """NUMA node of a physical CPU ID, or None if nothing places it."""
+        return self._nodes.get(cpu, self._default_node)
+
+    def core(self, cpu: int) -> int:
+        """A key that SMT siblings share and no other CPU has."""
+        return self._core_of(cpu)
+
+    def cores(self, cpus: Iterable[int]) -> Dict[int, List[int]]:
+        """Group CPUs by core, keyed by the lowest physical ID of each group."""
+        groups: Dict[int, List[int]] = {}
+        for cpu in cpus:
+            groups.setdefault(self.core(cpu), []).append(cpu)
+        return {min(members): sorted(members) for members in groups.values()}
+
+    def placed(self) -> Dict[int, int]:
+        """Every CPU the topology names a node for."""
+        return dict(self._nodes)
+
+
+_TopologyParts = Tuple[str, Dict[int, int], Callable[[int], int], bool]
+
+
+def _read_int(path: str, base: int = 10) -> Optional[int]:
     try:
-        entries = sorted(Path(node_root).iterdir())
+        with open(path, "r", encoding="utf-8") as f:
+            return int(f.read().strip(), base)
+    except (OSError, ValueError):
+        return None
+
+
+def _read_be(path: str) -> Optional[int]:
+    try:
+        with open(path, "rb") as f:
+            return int.from_bytes(f.read(), "big")
+    except OSError:
+        return None
+
+
+def _node_dirs(node_root: str) -> Dict[int, Path]:
+    try:
+        entries = list(Path(node_root).iterdir())
     except OSError:
         return {}
+    return {int(m.group(1)): e for e in entries if (m := _NODE_DIR.match(e.name))}
 
+
+def _online_nodes(paths: HostPaths, physical_of: Dict[int, int]) -> Dict[int, int]:
+    """Physical ID to node for the CPUs the host runs."""
     nodes: Dict[int, int] = {}
-    for entry in entries:
-        match = _NODE_DIR.match(entry.name)
-        if not match:
-            continue
+    for node, entry in sorted(_node_dirs(paths.node_root).items()):
         try:
             cpulist = (entry / "cpulist").read_text(encoding="utf-8")
         except OSError:
             continue
         for cpu in _parse_cpulist(cpulist):
-            apic = apic_of.get(cpu)
-            if apic is not None:
-                nodes[apic] = int(match.group(1))
+            if cpu in physical_of:
+                nodes[physical_of[cpu]] = node
     return nodes
+
+
+def _online_siblings(paths: HostPaths, physical_of: Dict[int, int]) -> List[List[int]]:
+    """SMT sibling sets, as physical IDs, of the CPUs the host runs."""
+    sets = []
+    for cpu in physical_of:
+        path = os.path.join(paths.cpu_root, f"cpu{cpu}", "topology", "thread_siblings_list")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                siblings = _parse_cpulist(f.read())
+        except OSError:
+            continue
+        sets.append(sorted(physical_of[s] for s in siblings if s in physical_of))
+    return sets
+
+
+def _cpuid(dev: str, leaf: int, subleaf: int) -> Optional[Tuple[int, int, int, int]]:
+    """eax, ebx, ecx, edx of a CPUID leaf through the cpuid driver, or None."""
+    try:
+        fd = os.open(dev, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        data = os.pread(fd, 16, (subleaf << 32) | leaf)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return struct.unpack("<IIII", data) if len(data) == 16 else None
+
+
+def _cpuid_smt_shift(dev: str) -> Optional[int]:
+    """Width of the SMT field of an APIC ID, from CPUID leaf 0x1F or 0xB."""
+    top = _cpuid(dev, 0, 0)
+    if top is None:
+        return None
+    regs = _cpuid(dev, 0x1F if top[0] >= 0x1F else 0xB, 0)
+    if regs is None or (regs[2] >> 8) & 0xFF != CPUID_LEVEL_SMT:
+        return None
+    return regs[0] & 0x1F
+
+
+def _x86_smt_shift(paths: HostPaths, siblings: List[List[int]]) -> Optional[int]:
+    widths = [(s[0] ^ other).bit_length() for s in siblings if len(s) > 1 for other in s[1:]]
+    if widths:
+        return max(widths)
+    return _cpuid_smt_shift(paths.cpuid_dev)
+
+
+def _memory_block_nodes(paths: HostPaths) -> List[Tuple[int, int]]:
+    """(block start address, node) for the memory blocks the host has."""
+    block_size = _read_int(os.path.join(paths.memory_root, "block_size_bytes"), 16)
+    if not block_size:
+        return []
+    blocks = []
+    for node, entry in _node_dirs(paths.node_root).items():
+        for child in entry.iterdir():
+            if (m := _MEMORY_DIR.match(child.name)):
+                blocks.append((int(m.group(1)) * block_size, node))
+    return blocks
+
+
+def _domain_nodes(srat: SratInfo, online: Dict[int, int], paths: HostPaths) -> Dict[int, int]:
+    """Proximity domain to Linux node, through an online CPU or else through memory."""
+    domain_node: Dict[int, int] = {}
+    for cpu, node in online.items():
+        if cpu in srat.cpu_domains:
+            domain_node.setdefault(srat.cpu_domains[cpu], node)
+    unresolved = set(srat.cpu_domains.values()) - set(domain_node)
+    if unresolved:
+        blocks = _memory_block_nodes(paths)
+        for base, size, domain in srat.memory:
+            if domain in unresolved:
+                for start, node in blocks:
+                    if base <= start < base + size:
+                        domain_node.setdefault(domain, node)
+    return domain_node
+
+
+def _acpi_topology(paths: HostPaths, physical_of: Dict[int, int], online: Dict[int, int]) -> _TopologyParts:
+    nodes = dict(online)
+    srat = read_srat(paths.srat, paths.madt)
+    if srat:
+        domain_node = _domain_nodes(srat, online, paths)
+        for cpu, domain in srat.cpu_domains.items():
+            if domain in domain_node:
+                nodes.setdefault(cpu, domain_node[domain])
+
+    if logical_to_apic(paths.cpuinfo):
+        shift = _x86_smt_shift(paths, _online_siblings(paths, physical_of))
+        return "acpi", nodes, lambda cpu: cpu >> (shift or 0), shift is not None
+
+    def mpidr_core(cpu: int) -> int:
+        return cpu & ~0xFF if cpu & MPIDR_MT else cpu
+    return "acpi", nodes, mpidr_core, True
+
+
+def _devicetree_topology(paths: HostPaths, online: Dict[int, int]) -> _TopologyParts:
+    cpus_dir = os.path.join(paths.dt_root, "cpus")
+    nodes = dict(online)
+    by_phandle: Dict[int, int] = {}
+    for entry in os.listdir(cpus_dir):
+        if not entry.startswith("cpu@"):
+            continue
+        cpu_dir = os.path.join(cpus_dir, entry)
+        reg = _read_be(os.path.join(cpu_dir, "reg"))
+        if reg is None:
+            continue
+        node = _read_be(os.path.join(cpu_dir, "numa-node-id"))
+        if node is not None:
+            nodes[reg] = node
+        phandle = _read_be(os.path.join(cpu_dir, "phandle"))
+        if phandle is not None:
+            by_phandle[phandle] = reg
+
+    core_of: Dict[int, int] = {}
+    cpu_map = os.path.join(cpus_dir, "cpu-map")
+    for parent, dirs, _ in os.walk(cpu_map):
+        threads = [by_phandle.get(_read_be(os.path.join(parent, d, "cpu"))) for d in dirs
+                   if _THREAD_DIR.match(d)]
+        threads = [t for t in threads if t is not None]
+        if _CORE_DIR.match(os.path.basename(parent)) and threads:
+            for thread in threads:
+                core_of[thread] = min(threads)
+    return "devicetree", nodes, lambda cpu: core_of.get(cpu, cpu), os.path.isdir(cpu_map)
+
+
+def _sysfs_topology(paths: HostPaths, physical_of: Dict[int, int], online: Dict[int, int]) -> _TopologyParts:
+    siblings = _online_siblings(paths, physical_of)
+    core_of = {cpu: s[0] for s in siblings if s for cpu in s}
+    return "sysfs", online, lambda cpu: core_of.get(cpu, cpu), bool(siblings)
+
+
+def read_topology(paths: HostPaths = HostPaths()) -> Topology:
+    """
+    Learn the NUMA node and SMT core of every CPU, pooled or not.
+
+    The host forgets a CPU it gave to the pool, so its firmware tables are
+    read: the ACPI SRAT and MADT, or else the firmware device tree. Sysfs
+    only covers the CPUs the host runs, and is the last resort.
+    """
+    physical_of = logical_to_physical(paths.cpuinfo, paths.cpu_root, paths.madt)
+    online = _online_nodes(paths, physical_of)
+    if os.path.exists(paths.madt):
+        source, nodes, core_of, smt_known = _acpi_topology(paths, physical_of, online)
+    elif os.path.isdir(os.path.join(paths.dt_root, "cpus")):
+        source, nodes, core_of, smt_known = _devicetree_topology(paths, online)
+    else:
+        source, nodes, core_of, smt_known = _sysfs_topology(paths, physical_of, online)
+
+    # One node: whatever the firmware does not place cannot be anywhere else.
+    node_dirs = _node_dirs(paths.node_root)
+    default_node = next(iter(node_dirs)) if len(node_dirs) == 1 else None
+    return Topology(source, nodes, core_of, smt_known, default_node)
+
+
+def cpu_numa_nodes(paths: HostPaths = HostPaths()) -> Dict[int, int]:
+    """
+    Map physical CPU id to NUMA node for every CPU the topology places.
+
+    Args:
+        paths: Where to read the host and firmware description from
+
+    Returns:
+        Mapping of physical CPU id to NUMA node, empty if the topology is unreadable
+    """
+    return read_topology(paths).placed()
 
 
 def node_for_cpus(apic_ids: Iterable[int], mapping: Dict[int, int]) -> Optional[int]:

@@ -16,7 +16,8 @@
 
 import struct
 
-from kerf.topology import SratInfo, read_srat
+from kerf import topology
+from kerf.topology import HostPaths, SratInfo, read_srat, read_topology
 
 
 def _flags(enabled):
@@ -110,3 +111,167 @@ def test_srat_lists_memory_ranges_by_domain(tmp_path):
 
 def test_missing_srat_is_none(tmp_path):
     assert read_srat(str(tmp_path / "none"), "") is None
+
+
+def _paths(tmp_path, **files):
+    """HostPaths with every file missing unless a test supplies it."""
+    missing = str(tmp_path / "missing")
+    fields = {name: missing for name in HostPaths.__dataclass_fields__}
+    fields.update(files)
+    return HostPaths(**fields)
+
+
+def _online(tmp_path, apic_of, nodes, siblings):
+    """
+    The sysfs and /proc/cpuinfo view of the CPUs the host runs.
+
+    apic_of: logical -> APIC ID; nodes: node -> cpulist; siblings: logical -> cpulist
+    """
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text(
+        "\n".join(f"processor\t: {cpu}\napicid\t\t: {apic}\n" for cpu, apic in sorted(apic_of.items())),
+        encoding="utf-8",
+    )
+    node_root = tmp_path / "node"
+    for node, cpulist in nodes.items():
+        (node_root / f"node{node}").mkdir(parents=True)
+        (node_root / f"node{node}" / "cpulist").write_text(cpulist + "\n", encoding="utf-8")
+    cpu_root = tmp_path / "cpu"
+    for cpu, cpulist in siblings.items():
+        (cpu_root / f"cpu{cpu}" / "topology").mkdir(parents=True)
+        (cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings_list").write_text(cpulist + "\n", encoding="utf-8")
+    return {"cpuinfo": str(cpuinfo), "node_root": str(node_root), "cpu_root": str(cpu_root)}
+
+
+def _x86_two_nodes(tmp_path, *extra):
+    """Node 0 runs APIC 0-3 as two cores of two threads; node 1 (APIC 8-11) is pooled."""
+    online = _online(tmp_path, {0: 0, 1: 1, 2: 2, 3: 3}, {0: "0-3", 1: ""}, {0: "0-1", 1: "0-1", 2: "2-3", 3: "2-3"})
+    madt = _madt(tmp_path, [])
+    srat = _srat(tmp_path, *[_apic(a, 0) for a in range(4)], *[_apic(a, 1) for a in range(8, 12)], *extra)
+    return _paths(tmp_path, madt=madt, srat=srat, **online)
+
+
+def _memory_blocks(tmp_path, node, blocks, block_size):
+    memory_root = tmp_path / "memory"
+    memory_root.mkdir(exist_ok=True)
+    (memory_root / "block_size_bytes").write_text(f"{block_size:x}\n", encoding="utf-8")
+    for block in blocks:
+        (tmp_path / "node" / f"node{node}" / f"memory{block}").mkdir()
+    return str(memory_root)
+
+
+def test_pooled_cpu_keeps_its_srat_node(tmp_path):
+    online = _online(tmp_path, {0: 0, 1: 2}, {0: "0-1"}, {})
+    srat = _srat(tmp_path, _apic(0, 0), _apic(2, 0), _apic(4, 0))
+    paths = _paths(tmp_path, madt=_madt(tmp_path, []), srat=srat, **online)
+
+    assert read_topology(paths).node(4) == 0
+
+
+def test_fully_pooled_domain_resolves_through_memory(tmp_path):
+    paths = _x86_two_nodes(tmp_path, _mem(0x100000000, 0x40000000, 1))
+    memory_root = _memory_blocks(tmp_path, 1, [32], 0x8000000)
+    paths = HostPaths(**{**paths.__dict__, "memory_root": memory_root})
+
+    assert read_topology(paths).node(8) == 1
+
+
+def test_unmatched_domain_has_no_node(tmp_path):
+    topo = read_topology(_x86_two_nodes(tmp_path))
+
+    assert topo.node(8) is None
+    assert topo.node(0) == 0
+
+
+def test_single_node_host_places_every_cpu_there(tmp_path):
+    online = _online(tmp_path, {0: 0, 1: 1}, {0: "0-1"}, {})
+
+    assert read_topology(_paths(tmp_path, madt=_madt(tmp_path, []), **online)).node(6) == 0
+
+
+def test_x86_siblings_share_a_core_beyond_the_online_ones(tmp_path):
+    topo = read_topology(_x86_two_nodes(tmp_path))
+
+    assert topo.core(8) == topo.core(9) != topo.core(10)
+    assert topo.smt_known
+
+
+def test_x86_without_visible_smt_reads_cpuid(tmp_path, monkeypatch):
+    online = _online(tmp_path, {0: 0, 1: 2}, {0: "0-1"}, {0: "0", 1: "1"})
+    answers = {(0, 0): (0xD, 0, 0, 0), (0xB, 0): (1, 0, 0x100, 0)}
+    monkeypatch.setattr(topology, "_cpuid", lambda _dev, leaf, subleaf: answers.get((leaf, subleaf)))
+    topo = read_topology(_paths(tmp_path, madt=_madt(tmp_path, []), **online))
+
+    assert topo.core(2) == topo.core(3) != topo.core(4)
+    assert topo.smt_known
+
+
+def test_unknown_smt_makes_every_cpu_its_own_core(tmp_path, monkeypatch):
+    online = _online(tmp_path, {0: 0, 1: 2}, {0: "0-1"}, {0: "0", 1: "1"})
+    monkeypatch.setattr(topology, "_cpuid", lambda _dev, _leaf, _subleaf: None)
+    topo = read_topology(_paths(tmp_path, madt=_madt(tmp_path, []), **online))
+
+    assert topo.core(2) != topo.core(3)
+    assert not topo.smt_known
+
+
+def test_arm64_mt_bit_groups_threads(tmp_path):
+    madt = _madt(tmp_path, [(0, 0x1000100), (1, 0x1000101), (2, 0x1000200)])
+    srat = _srat(tmp_path, _gicc(0, 0), _gicc(1, 0), _gicc(2, 0))
+    topo = read_topology(_paths(tmp_path, madt=madt, srat=srat))
+
+    assert topo.core(0x1000100) == topo.core(0x1000101) != topo.core(0x1000200)
+
+
+def test_arm64_without_mt_bit_each_cpu_is_a_core(tmp_path):
+    madt = _madt(tmp_path, [(0, 0x100), (1, 0x101)])
+    topo = read_topology(_paths(tmp_path, madt=madt, srat=_srat(tmp_path, _gicc(0, 0), _gicc(1, 0))))
+
+    assert topo.core(0x100) != topo.core(0x101)
+
+
+def _dt_cpu(cpus, reg, node, phandle):
+    cpu = cpus / f"cpu@{reg:x}"
+    cpu.mkdir(parents=True)
+    (cpu / "reg").write_bytes(reg.to_bytes(4, "big"))
+    (cpu / "numa-node-id").write_bytes(node.to_bytes(4, "big"))
+    (cpu / "phandle").write_bytes(phandle.to_bytes(4, "big"))
+
+
+def _dt_leaf(cpus, path, phandle):
+    leaf = cpus / "cpu-map" / path
+    leaf.mkdir(parents=True)
+    (leaf / "cpu").write_bytes(phandle.to_bytes(4, "big"))
+
+
+def test_devicetree_reads_node_and_cpu_map(tmp_path):
+    cpus = tmp_path / "dt" / "cpus"
+    for reg, node in enumerate([0, 0, 1, 1]):
+        _dt_cpu(cpus, reg, node, reg + 1)
+    _dt_leaf(cpus, "socket0/core0/thread0", 1)
+    _dt_leaf(cpus, "socket0/core0/thread1", 2)
+    _dt_leaf(cpus, "socket0/core1/thread0", 3)
+    _dt_leaf(cpus, "socket1/core0", 4)
+    topo = read_topology(_paths(tmp_path, dt_root=str(tmp_path / "dt")))
+
+    assert topo.source == "devicetree"
+    assert topo.node(3) == 1
+    assert topo.core(0) == topo.core(1)
+    assert topo.core(2) != topo.core(0)
+    assert topo.core(3) != topo.core(2)
+
+
+def test_cores_groups_by_lowest_member(tmp_path):
+    topo = read_topology(_x86_two_nodes(tmp_path))
+
+    assert topo.cores([11, 9, 8]) == {8: [8, 9], 11: [11]}
+
+
+def test_no_firmware_falls_back_to_sysfs(tmp_path):
+    online = _online(tmp_path, {0: 0, 1: 1}, {0: "0", 1: "1"}, {0: "0-1", 1: "0-1"})
+    topo = read_topology(_paths(tmp_path, **online))
+
+    assert topo.source == "sysfs"
+    assert topo.node(1) == 1
+    assert topo.node(5) is None
+    assert topo.core(0) == topo.core(1)
