@@ -61,6 +61,7 @@ from ..topology import (
     format_cpu_ids,
     logical_to_physical,
     node_for_cpus,
+    read_topology,
 )
 
 
@@ -582,6 +583,25 @@ def pooled_device(pool_devices: Optional[Dict[str, DeviceInfo]],
     return copy.deepcopy(pool_devices[name]) if name else None
 
 
+def host_split_warnings(host: set, pool: set) -> List[str]:
+    """
+    Name every pool CPU that shares an SMT core with a host CPU.
+
+    The pool can still lend such a CPU by --cpus, but --cores never will,
+    and the two kernels on the core slow and observe each other.
+    """
+    warnings = []
+    for members in read_topology().cores(host | pool).values():
+        pooled = [cpu for cpu in members if cpu in pool]
+        kept = [cpu for cpu in members if cpu in host]
+        if pooled and kept:
+            warnings.append(
+                f"{cpu_id_name()} {format_cpu_id(pooled[0])} shares a core with "
+                f"host {cpu_id_name()} {format_cpu_id(kept[0])}"
+            )
+    return warnings
+
+
 def build_baseline_from_cmdline(
     cpus: str,
     memory: Optional[str] = None,
@@ -650,6 +670,8 @@ def build_baseline_from_cmdline(
         click.echo(f"Warning: {cpu_id_name()} {format_cpu_id(boot_cpu)} is the host's boot CPU and stays with the host.", err=True)
         cpu_list = [cpu for cpu in cpu_list if cpu != boot_cpu]
     host_reserved_cpus = sorted(valid_apic_ids - set(cpu_list))
+    for warning in host_split_warnings(set(host_reserved_cpus), set(cpu_list)):
+        click.echo(f"Warning: {warning}", err=True)
 
     requested, note = resolve_memory_nodes(requested, cpu_list, pool_cpus, pool_regions)
     if note:

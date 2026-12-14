@@ -66,6 +66,7 @@ def no_host_topology(monkeypatch):
     monkeypatch.setattr(create_main, "free_bytes_by_node", lambda _chunks: {})
     monkeypatch.setattr(update_main, "read_topology", lambda: Topology("sysfs", {}, lambda cpu: cpu, False))
     monkeypatch.setattr(update_main, "instance_memory_regions", lambda _name: [])
+    monkeypatch.setattr(init_main, "read_topology", lambda: Topology("sysfs", {}, lambda cpu: cpu, False))
 
 
 @pytest.fixture
