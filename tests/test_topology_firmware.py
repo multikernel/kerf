@@ -215,19 +215,47 @@ def test_unknown_smt_makes_every_cpu_its_own_core(tmp_path, monkeypatch):
     assert not topo.smt_known
 
 
-def test_arm64_mt_bit_groups_threads(tmp_path):
-    madt = _madt(tmp_path, [(0, 0x1000100), (1, 0x1000101), (2, 0x1000200)])
-    srat = _srat(tmp_path, _gicc(0, 0), _gicc(1, 0), _gicc(2, 0))
-    topo = read_topology(_paths(tmp_path, madt=madt, srat=srat))
+def _arm64_online(tmp_path, uid_siblings):
+    """Online arm64 CPUs on an ACPI host: logical -> (ACPI UID, sibling cpulist)."""
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text("".join(f"processor\t: {cpu}\nBogoMIPS\t: 50.00\n\n" for cpu in uid_siblings),
+                       encoding="utf-8")
+    cpu_root = tmp_path / "cpu"
+    for cpu, (uid, siblings) in uid_siblings.items():
+        (cpu_root / f"cpu{cpu}" / "firmware_node").mkdir(parents=True)
+        (cpu_root / f"cpu{cpu}" / "firmware_node" / "uid").write_text(f"{uid}\n", encoding="utf-8")
+        (cpu_root / f"cpu{cpu}" / "topology").mkdir()
+        (cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings_list").write_text(siblings + "\n", encoding="utf-8")
+    return {"cpuinfo": str(cpuinfo), "cpu_root": str(cpu_root)}
 
-    assert topo.core(0x1000100) == topo.core(0x1000101) != topo.core(0x1000200)
+
+def test_arm64_siblings_follow_the_online_cores(tmp_path):
+    madt = _madt(tmp_path, [(0, 0x10000), (1, 0x10001), (2, 0x10100), (3, 0x10101)])
+    online = _arm64_online(tmp_path, {0: (0, "0-1"), 1: (1, "0-1")})
+    topo = read_topology(_paths(tmp_path, madt=madt, **online))
+
+    assert topo.smt_known
+    assert topo.core(0x10100) == topo.core(0x10101) != topo.core(0x10000)
 
 
-def test_arm64_without_mt_bit_each_cpu_is_a_core(tmp_path):
+def test_arm64_without_visible_smt_is_unknown(tmp_path):
     madt = _madt(tmp_path, [(0, 0x100), (1, 0x101)])
-    topo = read_topology(_paths(tmp_path, madt=madt, srat=_srat(tmp_path, _gicc(0, 0), _gicc(1, 0))))
+    online = _arm64_online(tmp_path, {0: (0, "0"), 1: (1, "1")})
+    topo = read_topology(_paths(tmp_path, madt=madt, **online))
 
     assert topo.core(0x100) != topo.core(0x101)
+    assert not topo.smt_known
+
+
+def test_x86_reads_threads_per_core_from_cpuinfo(tmp_path, monkeypatch):
+    online = _online(tmp_path, {0: 0}, {0: "0"}, {0: "0"})
+    with open(online["cpuinfo"], "a", encoding="utf-8") as f:
+        f.write("siblings\t: 8\ncpu cores\t: 4\n")
+    monkeypatch.setattr(topology, "_cpuid", lambda _dev, _leaf, _subleaf: None)
+    topo = read_topology(_paths(tmp_path, madt=_madt(tmp_path, []), **online))
+
+    assert topo.smt_known
+    assert topo.core(2) == topo.core(3) != topo.core(4)
 
 
 def _dt_cpu(cpus, reg, node, phandle):
