@@ -30,12 +30,15 @@ from kerf.resources import (
     get_park_chunks_from_iomem,
     get_instance_regions_from_iomem,
     find_free_range_from_iomem,
+    free_bytes_by_node,
+    home_node,
     get_memory_granule,
     chunk_containing,
     validate_cpu_allocation,
     find_next_instance_id,
 )
 from kerf.exceptions import ResourceError
+from kerf.models import PoolMemoryRegion
 from kerf.topology import cpu_id_name
 
 
@@ -374,3 +377,54 @@ class TestIomemPoolAccounting:
         path.write_text("00001000-0009ffff : System RAM\n", encoding="utf-8")
         assert get_pool_chunks_from_iomem(str(path)) == []
         assert get_busy_chunks_from_iomem(str(path)) == set()
+
+
+MIB = 1 << 20
+GIB = 1 << 30
+_TWO_NODE_IOMEM = """\
+100000000-13fffffff : Multikernel Memory Pool
+  100000000-10fffffff : mk-instance-1-web-region-0
+140000000-17fffffff : Multikernel Memory Pool
+"""
+_TWO_NODE_CHUNKS = [
+    PoolMemoryRegion(base=0x100000000, size=GIB, node=0),
+    PoolMemoryRegion(base=0x140000000, size=GIB, node=1),
+]
+
+
+def _iomem(tmp_path, text):
+    path = tmp_path / "iomem"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def test_free_bytes_by_node_subtracts_instance_regions(tmp_path):
+    iomem = _iomem(tmp_path, _TWO_NODE_IOMEM)
+
+    assert free_bytes_by_node(_TWO_NODE_CHUNKS, iomem) == {0: 768 * MIB, 1: GIB}
+
+
+def test_free_range_is_searched_only_in_the_named_chunks(tmp_path):
+    iomem = _iomem(tmp_path, _TWO_NODE_IOMEM)
+
+    assert find_free_range_from_iomem(GIB, 4 * MIB, iomem, chunk_bases={0x100000000}) is None
+    base = find_free_range_from_iomem(GIB, 4 * MIB, iomem, chunk_bases={0x140000000})
+    assert base == 0x140000000
+
+
+def test_home_node_follows_the_most_memory():
+    regions = [(0x100000000, 256 * MIB), (0x140000000, 512 * MIB)]
+
+    assert home_node(regions, _TWO_NODE_CHUNKS) == 1
+
+
+def test_home_node_ties_go_to_the_lowest_node():
+    regions = [(0x100000000, 256 * MIB), (0x140000000, 256 * MIB)]
+
+    assert home_node(regions, _TWO_NODE_CHUNKS) == 0
+
+
+def test_home_node_is_none_without_node_information():
+    chunks = [PoolMemoryRegion(base=0x100000000, size=GIB)]
+
+    assert home_node([(0x100000000, 256 * MIB)], chunks) is None

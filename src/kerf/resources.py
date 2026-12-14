@@ -22,7 +22,7 @@ creating or updating kernel instances.
 
 import re
 from pathlib import Path
-from typing import List, Set, Optional, Tuple
+from typing import Dict, List, Set, Optional, Tuple
 
 import libfdt
 
@@ -147,7 +147,8 @@ def get_memory_granule(tree_path: str = DEVICE_TREE_PATH,
 
 
 def find_free_range_from_iomem(size: int, align: int,
-                               iomem_path: str = IOMEM_PATH) -> Optional[int]:
+                               iomem_path: str = IOMEM_PATH,
+                               chunk_bases: Optional[Set[int]] = None) -> Optional[int]:
     """
     Pick where memory added to an instance goes.
 
@@ -158,11 +159,14 @@ def find_free_range_from_iomem(size: int, align: int,
     tree and cannot add memory that overlaps the padding, and the kernel
     places boot RAM from the bottom of the pool.
 
+    Args:
+        chunk_bases: Search only the chunks starting at these addresses
+
     Returns:
         The base address of the range, or None when no chunk has room
     """
     regions = _parse_iomem_regions(iomem_path)
-    chunks = _pool_chunks(regions)
+    chunks = [c for c in _pool_chunks(regions) if chunk_bases is None or c[0] in chunk_bases]
     children = _chunk_children(regions, chunks)
     best = None
     for chunk_base, chunk_size in chunks:
@@ -177,6 +181,63 @@ def find_free_range_from_iomem(size: int, align: int,
             if base >= start and (best is None or base > best):
                 best = base
     return best
+
+
+def free_bytes_by_node(chunks: List[PoolMemoryRegion],
+                       iomem_path: str = IOMEM_PATH) -> Dict[int, int]:
+    """
+    Free pool memory per NUMA node.
+
+    The kernel allocates an instance's memory on the node it is asked for
+    and nowhere else, so kerf checks the node has room before asking.
+
+    Args:
+        chunks: The live pool chunks, with their nodes
+        iomem_path: Path to read instead of /proc/iomem
+
+    Returns:
+        Free bytes per node; chunks without a node count under -1
+    """
+    regions = _parse_iomem_regions(iomem_path)
+    bases = {chunk.base for chunk in chunks}
+    used: Dict[int, List[Tuple[int, int]]] = {}
+    for chunk_base, base, end in _chunk_children(regions, [(c.base, c.size) for c in chunks]):
+        if chunk_base in bases:
+            used.setdefault(chunk_base, []).append((base, end + 1))
+
+    free: Dict[int, int] = {}
+    for chunk in chunks:
+        taken, cursor = 0, chunk.base
+        for start, end in sorted(used.get(chunk.base, [])):
+            start = max(start, cursor)
+            if end > start:
+                taken += end - start
+                cursor = end
+        free[chunk.node] = free.get(chunk.node, 0) + chunk.size - taken
+    return free
+
+
+def home_node(regions: List[Tuple[int, int]],
+              chunks: List[PoolMemoryRegion]) -> Optional[int]:
+    """
+    The NUMA node an instance lives on: where most of its memory is.
+
+    Args:
+        regions: The instance's (base, size) memory regions
+        chunks: The live pool chunks, with their nodes
+
+    Returns:
+        The node, ties to the lowest, or None when no region is on a known node
+    """
+    on_node: Dict[int, int] = {}
+    for base, size in regions:
+        for chunk in chunks:
+            if chunk.node >= 0 and chunk.base <= base < chunk.base + chunk.size:
+                on_node[chunk.node] = on_node.get(chunk.node, 0) + size
+                break
+    if not on_node:
+        return None
+    return min(on_node, key=lambda node: (-on_node[node], node))
 
 
 def get_busy_chunks_from_iomem(iomem_path: str = IOMEM_PATH) -> Set[int]:
