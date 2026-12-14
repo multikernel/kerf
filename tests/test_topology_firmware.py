@@ -14,6 +14,7 @@
 
 """Reading the topology of every CPU out of the firmware tables."""
 
+import dataclasses
 import struct
 
 from kerf import topology
@@ -116,7 +117,7 @@ def test_missing_srat_is_none(tmp_path):
 def _paths(tmp_path, **files):
     """HostPaths with every file missing unless a test supplies it."""
     missing = str(tmp_path / "missing")
-    fields = {name: missing for name in HostPaths.__dataclass_fields__}
+    fields = {field.name: missing for field in dataclasses.fields(HostPaths)}
     fields.update(files)
     return HostPaths(**fields)
 

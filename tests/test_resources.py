@@ -131,7 +131,7 @@ class TestMemoryAllocation:
 
     def test_chunk_containing_rejects_a_region_spanning_two_chunks(self, sample_hardware):
         """Host memory between two chunks is not part of the pool."""
-        from kerf.models import GlobalDeviceTree, PoolMemoryRegion
+        from kerf.models import GlobalDeviceTree
 
         sample_hardware.memory.regions = [
             PoolMemoryRegion(base=0x100000000, size=1024**3, node=0),
