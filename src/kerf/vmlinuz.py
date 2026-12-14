@@ -243,13 +243,50 @@ def decompress_image(data: bytes) -> bytes:
     return _decompress(data)
 
 
-def open_kernel_fd(path) -> int:
+_COPY_SIZE = 1 << 20
+
+
+def copy_to_memfd(fd: int, limit: int) -> int:
+    """
+    Copy a file into an anonymous in-memory file and return that.
+
+    Raises:
+        VmlinuzError: The file cannot be read, or is longer than limit bytes
+    """
+    memfd = os.memfd_create("kerf-kernel")
+    try:
+        offset = 0
+        while True:
+            chunk = os.pread(fd, _COPY_SIZE, offset)
+            if not chunk:
+                break
+            offset += len(chunk)
+            if offset > limit:
+                raise VmlinuzError(f"kernel is larger than {limit} bytes")
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(memfd, view):]
+        os.lseek(memfd, 0, os.SEEK_SET)
+    except OSError as e:
+        os.close(memfd)
+        raise VmlinuzError(f"Cannot read the kernel: {e}") from e
+    except BaseException:
+        os.close(memfd)
+        raise
+    return memfd
+
+
+def open_kernel_fd(path, in_memory: bool = False, limit: int = 1 << 30) -> int:
     """
     Open a kernel image for kexec_file_load.
 
     An ELF vmlinux or a flat Image is opened directly. A bzImage is
     decompressed and the embedded vmlinux is returned as an anonymous
     in-memory file, and so is what a compressed Image unpacks to.
+
+    With in_memory, a kernel that would be opened directly is copied into
+    an anonymous in-memory file too (at most limit bytes of it), so the
+    descriptor does not keep the file's filesystem busy.
     """
     with open(path, "rb") as f:
         head = f.read(BZIMAGE_HEADER_SIZE)
@@ -258,7 +295,13 @@ def open_kernel_fd(path) -> int:
         elif is_compressed_image(head):
             unpack = decompress_image
         else:
-            return os.open(str(path), os.O_RDONLY)
+            fd = os.open(str(path), os.O_RDONLY)
+            if not in_memory:
+                return fd
+            try:
+                return copy_to_memfd(fd, limit)
+            finally:
+                os.close(fd)
         data = head + f.read()
 
     vmlinux = unpack(data)

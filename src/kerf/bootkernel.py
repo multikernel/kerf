@@ -29,7 +29,7 @@ from typing import Callable, List, Optional, Tuple
 
 from .exceptions import KerfError
 from .loopdev import LoopMountError, MountedImage, mount_device
-from .vmlinuz import open_kernel_fd
+from .vmlinuz import VmlinuzError, open_kernel_fd
 
 
 class BootKernelError(KerfError):
@@ -39,7 +39,8 @@ class BootKernelError(KerfError):
 # Companions of a kernel that are not kernels themselves
 _NOT_KERNELS = (".hmac", ".sig", ".signed", ".old", ".bak")
 _NUMBER = re.compile(r"\d+")
-_COPY_SIZE = 1 << 20
+
+MAX_KERNEL_SIZE = 512 << 20
 
 
 def kernel_version(release: str) -> Optional[Tuple[int, ...]]:
@@ -94,7 +95,7 @@ def find_kernel(root: str, layouts: List[Layout]) -> Optional[str]:
     for pattern, release_of in layouts:
         best_version: Optional[Tuple[int, ...]] = None
         best_path = ""
-        for path in glob.glob(os.path.join(glob.escape(root), pattern)):
+        for path in sorted(glob.glob(os.path.join(glob.escape(root), pattern))):
             version = kernel_version(release_of(path))
             if version is None or not _inside(root, path):
                 continue
@@ -105,45 +106,17 @@ def find_kernel(root: str, layouts: List[Layout]) -> Optional[str]:
     return None
 
 
-def _in_memory(fd: int) -> bool:
-    """Whether fd is an anonymous in-memory file, which holds no mount busy."""
-    return os.readlink(f"/proc/self/fd/{fd}").startswith("/memfd:")
-
-
-def copy_to_memfd(fd: int) -> int:
-    """Copy a file into an anonymous in-memory file and return that."""
-    memfd = os.memfd_create("kerf-kernel")
-    try:
-        offset = 0
-        while True:
-            chunk = os.pread(fd, _COPY_SIZE, offset)
-            if not chunk:
-                break
-            offset += len(chunk)
-            view = memoryview(chunk)
-            while view:
-                view = view[os.write(memfd, view):]
-        os.lseek(memfd, 0, os.SEEK_SET)
-    except OSError as e:
-        os.close(memfd)
-        raise BootKernelError(f"Cannot read the kernel: {e}") from e
-    return memfd
-
-
 def _open(path: str, mountpoint: str) -> Tuple[int, str]:
     """Open a kernel so that it stays readable after its mount is gone."""
     name = os.path.relpath(path, mountpoint)
     try:
-        fd = open_kernel_fd(path)
-    except OSError as e:
+        size = os.stat(path).st_size
+        if size > MAX_KERNEL_SIZE:
+            raise BootKernelError(
+                f"{name} is too large to be a kernel ({size} bytes, limit {MAX_KERNEL_SIZE})")
+        return open_kernel_fd(path, in_memory=True, limit=MAX_KERNEL_SIZE), name
+    except (OSError, VmlinuzError) as e:
         raise BootKernelError(f"Cannot open {name}: {e}") from e
-    if _in_memory(fd):
-        return fd, name
-    # Still a file of the image: it would keep the mount busy
-    try:
-        return copy_to_memfd(fd), name
-    finally:
-        os.close(fd)
 
 
 def open_kernel(image: MountedImage) -> Tuple[int, str]:

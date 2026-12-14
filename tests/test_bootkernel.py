@@ -17,14 +17,16 @@ Tests for locating the kernel of a VM image.
 """
 
 import contextlib
+import glob
 import os
 import types
 
 import pytest
 
-from kerf import bootkernel
+from kerf import bootkernel, vmlinuz
 from kerf.bootkernel import BootKernelError, find_kernel, kernel_version
 from kerf.loopdev import LoopMountError
+from kerf.vmlinuz import VmlinuzError
 
 needs_memfd = pytest.mark.skipif(
     not hasattr(os, "memfd_create"), reason="os.memfd_create missing")
@@ -188,7 +190,7 @@ def test_copy_survives_short_writes(monkeypatch, tmp_path):
     monkeypatch.setattr(os, "write", lambda fd, data: real_write(fd, bytes(data[:7])))
     src = os.open(path, os.O_RDONLY)
     try:
-        memfd = bootkernel.copy_to_memfd(src)
+        memfd = vmlinuz.copy_to_memfd(src, 1 << 20)
     finally:
         os.close(src)
     try:
@@ -208,8 +210,41 @@ def test_failed_copy_is_a_boot_kernel_error_and_leaks_no_fd(monkeypatch, tmp_pat
     monkeypatch.setattr(os, "pread", broken)
     before = len(os.listdir("/proc/self/fd"))
     try:
-        with pytest.raises(BootKernelError, match="Cannot read the kernel"):
-            bootkernel.copy_to_memfd(src)
+        with pytest.raises(VmlinuzError, match="Cannot read the kernel"):
+            vmlinuz.copy_to_memfd(src, 1 << 20)
     finally:
         os.close(src)
     assert len(os.listdir("/proc/self/fd")) == before - 1
+
+
+def test_equal_versions_resolve_the_same_way_whatever_the_glob_order(monkeypatch, tmp_path):
+    touch(tmp_path, "boot/vmlinuz-6.8.0-1-lowlatency", "boot/vmlinuz-6.8.0-1-generic")
+    real_glob = glob.glob
+    for order in (lambda found: found, lambda found: found[::-1]):
+        monkeypatch.setattr(
+            bootkernel.glob, "glob", lambda pattern, order=order: order(real_glob(pattern)))
+        assert find_kernel(str(tmp_path), ROOT) == str(tmp_path / "boot/vmlinuz-6.8.0-1-generic")
+
+
+@needs_memfd
+def test_kernel_over_the_size_limit_is_refused_before_it_is_copied(monkeypatch, tmp_path):
+    root = touch(tmp_path / "root", "boot/vmlinuz-6.1.0-1", data=b"0123456789")
+    monkeypatch.setattr(bootkernel, "MAX_KERNEL_SIZE", 4)
+    with pytest.raises(BootKernelError, match="too large"):
+        bootkernel.open_kernel(_image(root, {}))
+
+
+@needs_memfd
+def test_open_kernel_fd_copies_a_plain_kernel_only_when_asked_to(tmp_path):
+    path = touch(tmp_path, "k", data=b"plain") / "k"
+    fd = vmlinuz.open_kernel_fd(path, in_memory=True)
+    try:
+        assert os.readlink(f"/proc/self/fd/{fd}").startswith("/memfd:")
+        assert os.pread(fd, 10, 0) == b"plain"
+    finally:
+        os.close(fd)
+    fd = vmlinuz.open_kernel_fd(path)
+    try:
+        assert not os.readlink(f"/proc/self/fd/{fd}").startswith("/memfd:")
+    finally:
+        os.close(fd)
