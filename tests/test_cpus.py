@@ -27,7 +27,7 @@ from kerf.models import (
     HardwareInventory,
     MemoryAllocation,
 )
-from kerf.topology import format_cpu_id
+from kerf.topology import Topology, format_cpu_id
 
 
 def _pool(available, available_free=None, unclaimed=(), kinds=None):
@@ -124,9 +124,10 @@ def test_table_has_a_kind_column_only_where_cpus_differ():
     ]
 
 
-def _run(monkeypatch, physical_of, pool=None, owners=None):
+def _run(monkeypatch, physical_of, pool=None, owners=None, topo=None):
     monkeypatch.setattr(main, "logical_to_physical", lambda: physical_of)
-    monkeypatch.setattr(main, "cpu_numa_nodes", lambda: {cpu: 0 for cpu in physical_of.values()})
+    topo = topo or Topology("sysfs", {cpu: 0 for cpu in physical_of.values()}, lambda cpu: cpu, False)
+    monkeypatch.setattr(main, "read_topology", lambda: topo)
     monkeypatch.setattr(main, "read_current_pool", lambda manager: pool)
     monkeypatch.setattr(main, "instance_cpus", lambda: owners or {})
     return CliRunner().invoke(main.cpus)
@@ -155,3 +156,25 @@ def test_command_fails_where_no_cpu_id_can_be_read(monkeypatch):
 
     assert result.exit_code == 1
     assert "Could not read the physical CPU IDs" in result.output
+
+
+@pytest.mark.usefixtures("x86")
+def test_table_has_a_core_column_where_smt_is_known():
+    out = render(cpu_rows({0: 0, 1: 1}, {0: 0, 1: 0}, None, {}, cores={0: 0, 1: 0}))
+
+    assert out.splitlines() == [
+        "CPU  APIC ID  NODE  CORE  STATE",
+        "0    0        0     0     host (boot)",
+        "1    1        0     0     host",
+    ]
+
+
+@pytest.mark.usefixtures("x86")
+def test_pool_cpus_get_their_node_and_core_from_firmware(monkeypatch):
+    pool = _pool(available=[2, 3], available_free=[2, 3])
+    topo = Topology("acpi", {0: 0, 1: 0, 2: 1, 3: 1}, lambda cpu: cpu >> 1, True)
+
+    result = _run(monkeypatch, {0: 0, 1: 1}, pool, topo=topo)
+
+    assert result.exit_code == 0
+    assert result.output.splitlines()[3:] == ["-    2        1     2     pool", "-    3        1     2     pool"]

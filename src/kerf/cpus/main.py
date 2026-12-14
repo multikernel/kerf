@@ -24,7 +24,7 @@ from ..exceptions import KernelInterfaceError, ParseError
 from ..init.main import list_instance_names, pool_is_live, read_current_pool
 from ..models import GlobalDeviceTree
 from ..runtime import DeviceTreeManager
-from ..topology import cpu_id_name, cpu_numa_nodes, format_cpu_id, logical_to_physical
+from ..topology import cpu_id_name, format_cpu_id, logical_to_physical, read_topology
 
 UNKNOWN = "-"
 
@@ -38,6 +38,7 @@ class CpuRow:
     node: Optional[int]
     kind: Optional[int]
     state: str
+    core: Optional[int] = None
 
 
 def instance_cpus() -> Dict[int, str]:
@@ -59,6 +60,7 @@ def cpu_rows(
     nodes: Dict[int, int],
     pool: Optional[GlobalDeviceTree],
     owners: Dict[int, str],
+    cores: Optional[Dict[int, int]] = None,
 ) -> List[CpuRow]:
     """
     Describe every CPU the host or the pool knows of.
@@ -68,6 +70,7 @@ def cpu_rows(
         nodes: Physical ID to NUMA node
         pool: The live pool, or None if there is none
         owners: Physical ID to the instance that holds the CPU
+        cores: Physical ID to the lowest physical ID of its SMT core, where known
 
     Returns:
         One row per CPU: the host's in logical order, then the pool CPUs
@@ -100,21 +103,25 @@ def cpu_rows(
             node=nodes.get(cpu),
             kind=kinds.get(cpu),
             state=state(cpu),
+            core=(cores or {}).get(cpu),
         )
         for cpu in sorted(set(logical_of) | in_pool, key=position)
     ]
 
 
 def render(rows: List[CpuRow]) -> str:
-    """Lay the rows out as a table, with a KIND column where CPUs differ."""
+    """Lay the rows out as a table, with CORE where SMT is known and KIND where CPUs differ."""
     def cell(value: Optional[int]) -> str:
         return UNKNOWN if value is None else str(value)
 
     with_kinds = any(row.kind is not None for row in rows)
-    table = [["CPU", cpu_id_name().upper(), "NODE"] + (["KIND"] if with_kinds else []) + ["STATE"]]
+    with_cores = any(row.core is not None for row in rows)
+    table = [["CPU", cpu_id_name().upper(), "NODE"] + (["CORE"] if with_cores else [])
+             + (["KIND"] if with_kinds else []) + ["STATE"]]
     for row in rows:
         table.append(
             [cell(row.logical), format_cpu_id(row.physical), cell(row.node)]
+            + ([format_cpu_id(row.core) if row.core is not None else UNKNOWN] if with_cores else [])
             + ([cell(row.kind)] if with_kinds else [])
             + [row.state]
         )
@@ -134,10 +141,11 @@ def cpus():
     --cpus takes physical CPU IDs, the APIC ID on x86 or the MPIDR on
     arm64, which are the same in every kernel on the machine. This lists
     them next to the logical CPU numbers of the host, with the NUMA node
-    of each CPU and who holds it: the host, the pool, or an instance.
+    of each CPU, its SMT core (named by its lowest physical ID) where the
+    firmware tells, and who holds it: the host, the pool, or an instance.
 
-    A CPU the host gave away may have no logical number or node left to
-    show, which reads as "-".
+    A CPU the host gave away has no logical number left to show, which
+    reads as "-"; its node and core come from the firmware tables.
 
     Examples:
 
@@ -148,7 +156,14 @@ def cpus():
     if not pool_is_live(pool):
         pool = None
 
-    rows = cpu_rows(logical_to_physical(), cpu_numa_nodes(), pool, instance_cpus() if pool else {})
+    physical_of = logical_to_physical()
+    known = set(physical_of.values())
+    if pool:
+        known |= set(pool.hardware.cpus.available) | set(pool.hardware.cpus.unclaimed)
+    topo = read_topology()
+    nodes = {cpu: node for cpu in known if (node := topo.node(cpu)) is not None}
+    cores = {cpu: key for key, members in topo.cores(known).items() for cpu in members} if topo.smt_known else None
+    rows = cpu_rows(physical_of, nodes, pool, instance_cpus() if pool else {}, cores)
     if not rows:
         raise click.ClickException(
             "Could not read the physical CPU IDs (APIC ids from /proc/cpuinfo, "
