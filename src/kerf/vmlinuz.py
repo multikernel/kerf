@@ -59,6 +59,9 @@ LZ4_LEGACY_MAGIC = b"\x02\x21\x4c\x18"
 # A legacy LZ4 block holds at most this much data
 LZ4_LEGACY_BLOCK_SIZE = 8 << 20
 
+# Chunk size when copying a kernel into memory
+_COPY_SIZE = 1 << 20
+
 
 def is_bzimage(data: bytes) -> bool:
     """Check for the x86 boot protocol magic in a kernel image."""
@@ -241,9 +244,6 @@ def extract_vmlinux(data: bytes) -> bytes:
 def decompress_image(data: bytes) -> bytes:
     """Unpack a kernel compressed as one file, such as Image.gz."""
     return _decompress(data)
-
-
-_COPY_SIZE = 1 << 20
 
 
 def copy_to_memfd(fd: int, limit: int) -> int:
