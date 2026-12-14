@@ -247,12 +247,24 @@ def test_arm64_without_visible_smt_is_unknown(tmp_path):
     assert not topo.smt_known
 
 
-def test_x86_reads_threads_per_core_from_cpuinfo(tmp_path, monkeypatch):
+def test_x86_ignores_the_thread_counts_of_cpuinfo(tmp_path, monkeypatch):
     online = _online(tmp_path, {0: 0}, {0: "0"}, {0: "0"})
     with open(online["cpuinfo"], "a", encoding="utf-8") as f:
-        f.write("siblings\t: 8\ncpu cores\t: 4\n")
-    monkeypatch.setattr(topology, "_cpuid", lambda _dev, _leaf, _subleaf: None)
+        f.write("siblings\t: 1\ncpu cores\t: 1\n")
+    answers = {(0, 0): (0xD, 0, 0, 0), (0xB, 0): (1, 0, 0x100, 0)}
+    monkeypatch.setattr(topology, "_cpuid", lambda _dev, leaf, subleaf: answers.get((leaf, subleaf)))
     topo = read_topology(_paths(tmp_path, madt=_madt(tmp_path, []), **online))
+
+    assert topo.core(2) == topo.core(3) != topo.core(4)
+
+
+def test_x86_reads_the_thread_shift_from_debugfs(tmp_path, monkeypatch):
+    online = _online(tmp_path, {0: 0}, {0: "0"}, {0: "0"})
+    domains = tmp_path / "domains"
+    domains.write_text("domain: Thread     shift: 1 dom_size:     2 max_threads:     2\n"
+                       "domain: Core       shift: 3 dom_size:     4 max_threads:     8\n", encoding="utf-8")
+    monkeypatch.setattr(topology, "_cpuid", lambda _dev, _leaf, _subleaf: None)
+    topo = read_topology(_paths(tmp_path, madt=_madt(tmp_path, []), x86_topo=str(domains), **online))
 
     assert topo.smt_known
     assert topo.core(2) == topo.core(3) != topo.core(4)
