@@ -131,3 +131,31 @@ def test_no_topology_writes_no_numa_nodes(manager, monkeypatch):
     assert _create("--cores=2").exit_code == 0
     assert manager.created.resources.numa_node is None
     assert manager.created.resources.cpus == [16, 17]
+
+
+def test_split_core_warns_against_live_instances(manager, monkeypatch):
+    manager.tree.instances.clear()
+    manager.tree.hardware.cpus.available_free = [7] + list(range(16, 32))
+    monkeypatch.setattr(main, "instance_cpus", lambda: {6: "db"})
+    result = _create("--cpus=7")
+
+    assert result.exit_code == 0, result.output
+    assert "CPU 7 shares a core with CPU 6 (db)" in result.output
+
+
+def test_create_prints_the_node_and_cores_it_chose(manager):  # pylint: disable=unused-argument
+    result = _create("--cores=2")
+
+    assert result.exit_code == 0, result.output
+    assert "Node: 1" in result.output
+    assert "(4 CPUs, 2 cores)" in result.output
+
+
+@pytest.mark.usefixtures("manager")
+def test_cores_warns_when_smt_is_unknown(monkeypatch):
+    nodes = {cpu: 0 if cpu < 16 else 1 for cpu in range(32)}
+    monkeypatch.setattr(main, "read_topology", lambda: Topology("acpi", nodes, lambda cpu: cpu, False))
+    result = _create("--cores=2")
+
+    assert result.exit_code == 0, result.output
+    assert "SMT siblings are unknown" in result.output

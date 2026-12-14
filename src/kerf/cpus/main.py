@@ -20,10 +20,9 @@ from typing import Dict, List, Optional
 import click
 
 from ..baseline import BaselineManager
-from ..exceptions import KernelInterfaceError, ParseError
-from ..init.main import list_instance_names, pool_is_live, read_current_pool
+from ..init.main import pool_is_live, read_current_pool
 from ..models import GlobalDeviceTree
-from ..runtime import DeviceTreeManager
+from ..runtime import instance_cpus
 from ..topology import cpu_id_name, format_cpu_id, logical_to_physical, read_topology
 
 UNKNOWN = "-"
@@ -39,20 +38,6 @@ class CpuRow:
     kind: Optional[int]
     state: str
     core: Optional[int] = None
-
-
-def instance_cpus() -> Dict[int, str]:
-    """Map each CPU an instance holds to the name of that instance."""
-    manager = DeviceTreeManager()
-    owners: Dict[int, str] = {}
-    for name in list_instance_names():
-        try:
-            instance = manager.read_instance(name)
-        except (KernelInterfaceError, ParseError):
-            continue
-        for cpu in instance.resources.cpus:
-            owners[cpu] = name
-    return owners
 
 
 def cpu_rows(

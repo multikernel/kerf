@@ -149,3 +149,14 @@ def test_cpus_off_the_home_node_warns(sample_tree):
 
     assert "on node 0" in result.output
     assert "on node 1" in result.output
+
+
+@pytest.mark.usefixtures("setup")
+def test_cores_stays_on_the_cpus_node_when_chunks_have_none(sample_tree):
+    for chunk in sample_tree.hardware.memory.regions:
+        object.__setattr__(chunk, "node", -1)
+    sample_tree.instances["database"].resources.cpus = list(range(8, 12))
+    result = _update("--cores=3")
+
+    assert result.exit_code == 0, result.output
+    assert _cpus(result.output) == [16, 17, 18, 19, 20, 21]

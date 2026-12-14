@@ -53,7 +53,7 @@ from ..models import (
 from ..pool_diff import ANY_NODE, PoolDiff, compute_pool_diff
 from ..devices import check_label, default_label, is_partition, pci_node_name, split_name
 from ..resources import get_busy_chunks_from_iomem, get_park_chunks_from_iomem
-from ..runtime import DeviceTreeManager
+from ..runtime import DeviceTreeManager, list_instance_names
 from ..topology import (
     cpu_id_name,
     cpu_numa_nodes,
@@ -746,20 +746,6 @@ def build_baseline_from_cmdline(
     )
 
     return tree
-
-
-INSTANCES_DIR = "/sys/fs/multikernel/instances"
-
-
-def list_instance_names(instances_dir: str = INSTANCES_DIR) -> List[str]:
-    """Names of the instances the kernel currently holds."""
-    path = Path(instances_dir)
-    if not path.exists():
-        return []
-    try:
-        return sorted(child.name for child in path.iterdir() if child.is_dir())
-    except OSError:
-        return []
 
 
 def pool_is_live(current: Optional[GlobalDeviceTree]) -> bool:

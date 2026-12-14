@@ -20,6 +20,7 @@ from kerf.exceptions import ResourceError
 from kerf.placement import (
     HOST,
     cpu_list_warnings,
+    cpu_owners,
     grow_cores,
     node_of_cpus,
     partial_cores,
@@ -185,3 +186,18 @@ def test_grow_fails_when_home_node_is_full():
 
 def test_unknown_memory_nodes_skip_the_memory_check():
     assert _pick({8, 9}, 1, memory={-1: 0}).node == 1
+
+
+def _live_tree(sample_tree, free):
+    """The root read-back: pool membership and the kernel's free list, no instances."""
+    sample_tree.instances.clear()
+    sample_tree.hardware.cpus.available_free = sorted(free)
+    return sample_tree
+
+
+def test_pool_cpu_lent_to_an_unlisted_instance_has_an_owner(sample_tree):
+    tree = _live_tree(sample_tree, set(range(5, 32)))
+
+    assert cpu_owners(tree, {})[4] == "another instance"
+    assert cpu_owners(tree, {4: "db"})[4] == "db"
+    assert 5 not in cpu_owners(tree, {})
