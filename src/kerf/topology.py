@@ -52,7 +52,6 @@ SRAT_GICC = 3
 SRAT_ENABLED = 1
 
 CPUID_LEVEL_SMT = 1
-MPIDR_MT = 1 << 24
 
 _NODE_DIR = re.compile(r"^node(\d+)$")
 _MEMORY_DIR = re.compile(r"^memory(\d+)$")
@@ -434,11 +433,40 @@ def _cpuid_smt_shift(dev: str) -> Optional[int]:
     return regs[0] & 0x1F
 
 
-def _x86_smt_shift(paths: HostPaths, siblings: List[List[int]]) -> Optional[int]:
+def _sibling_shift(siblings: List[List[int]]) -> Optional[int]:
+    """Width of the low ID bits that tell threads of a core apart, as online cores show it."""
     widths = [(s[0] ^ other).bit_length() for s in siblings if len(s) > 1 for other in s[1:]]
-    if widths:
-        return max(widths)
-    return _cpuid_smt_shift(paths.cpuid_dev)
+    return max(widths) if widths else None
+
+
+def _cpuinfo_smt_shift(cpuinfo_path: str) -> Optional[int]:
+    """Width of the SMT field from the threads per core /proc/cpuinfo reports on x86."""
+    fields: Dict[str, int] = {}
+    try:
+        with open(cpuinfo_path, "r", encoding="utf-8") as f:
+            for line in f:
+                key, sep, value = line.partition(":")
+                key = key.strip()
+                if sep and key in ("siblings", "cpu cores") and key not in fields:
+                    number = _int_or_none(value.strip())
+                    if number:
+                        fields[key] = number
+    except OSError:
+        return None
+    if len(fields) < 2:
+        return None
+    return (fields["siblings"] // fields["cpu cores"] - 1).bit_length()
+
+
+def _x86_smt_shift(paths: HostPaths, siblings: List[List[int]]) -> Optional[int]:
+    # A host that pooled one thread of every core shows no sibling pair, but
+    # still reports how many threads a core has.
+    shift = _sibling_shift(siblings)
+    if shift is None:
+        shift = _cpuinfo_smt_shift(paths.cpuinfo)
+    if shift is None:
+        shift = _cpuid_smt_shift(paths.cpuid_dev)
+    return shift
 
 
 def _memory_block_nodes(paths: HostPaths) -> List[Tuple[int, int]]:
@@ -480,13 +508,13 @@ def _acpi_topology(paths: HostPaths, physical_of: Dict[int, int], online: Dict[i
             if domain in domain_node:
                 nodes.setdefault(cpu, domain_node[domain])
 
+    siblings = _online_siblings(paths, physical_of)
     if logical_to_apic(paths.cpuinfo):
-        shift = _x86_smt_shift(paths, _online_siblings(paths, physical_of))
-        return "acpi", nodes, lambda cpu: cpu >> (shift or 0), shift is not None
-
-    def mpidr_core(cpu: int) -> int:
-        return cpu & ~0xFF if cpu & MPIDR_MT else cpu
-    return "acpi", nodes, mpidr_core, True
+        shift = _x86_smt_shift(paths, siblings)
+    else:
+        # The MADT keeps the MPIDR's MT bit zero, so only the online cores tell.
+        shift = _sibling_shift(siblings)
+    return "acpi", nodes, lambda cpu: cpu >> (shift or 0), shift is not None
 
 
 def _devicetree_topology(paths: HostPaths, online: Dict[int, int]) -> _TopologyParts:
