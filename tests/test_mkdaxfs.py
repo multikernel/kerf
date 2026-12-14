@@ -80,3 +80,16 @@ def test_override_replaces_an_entry_at_its_path(tmp_path):
     assert len(entries) == 1
     assert entries[0].source == kerf_init
     assert (rootfs / ".kerf-init").read_bytes() == b"stale"
+
+
+def test_empty_override_replaces_a_rootfs_file(tmp_path):
+    rootfs = tmp_path / "rootfs"
+    (rootfs / "etc").mkdir(parents=True)
+    (rootfs / "etc/fstab").write_text("/dev/vda1 / ext4 defaults 0 1\n")
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    builder, _mem = build(rootfs, {"etc/fstab": empty})
+    entries = [e for e in builder.files if e.path == "etc/fstab"]
+    assert len(entries) == 1
+    assert entries[0].source == empty
+    assert entries[0].stat.st_size == 0
