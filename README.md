@@ -152,21 +152,25 @@ kerf init --cpus=4-15 --memory=none
 kerf init --cpus=none --memory=none
 ```
 
-`--cpus` takes physical CPU IDs: APIC IDs on x86, MPIDRs on arm64. MPIDRs are written in hex, and `--cpus=0x100-0x103` takes the CPUs that exist in that range. `kerf cpus` lists the IDs and who holds each CPU.
+`--cpus` takes physical CPU IDs: APIC IDs on x86, MPIDRs on arm64. MPIDRs are written in hex, and `--cpus=0x100-0x103` takes the CPUs that exist in that range. `kerf cpus` lists the IDs, the NUMA node and SMT core of each CPU, and who holds it. kerf init warns about a pool CPU whose SMT sibling stays with the host.
 
 ### Instances
 
 ```bash
 # Create kernel instance with resource allocation
 kerf create web-server --cpus=4-7 --memory=2GB
-kerf create database --cpu-count=8 --memory=16GB
+kerf create database --cores=4 --memory=16GB
+kerf create cache --cores=2 --node=1 --memory=4GB
 
 # Change what an instance holds
 kerf update web-server --cpus=4-9 --memory=4GB
+kerf update database --cores=6
 
 # Delete a kernel instance
 kerf delete web-server
 ```
+
+An instance lives on one NUMA node. `--cores` takes whole SMT cores, every thread of each, from the node with the most free cores and room for the memory, or from the node `--node` names; the kernel takes the instance's memory from that node too. `--cpus` picks the CPUs by hand: the memory follows their node, and kerf warns where they span nodes or share a core with another instance or the host. `kerf update --cores` grows or shrinks an instance by whole cores on its node, and `--memory` grows it only on that node. kerf reads the node and core of every CPU from the firmware tables (ACPI SRAT and MADT, or the firmware device tree), since the host forgets a CPU once it is in the pool; nothing about placement is stored. `kerf show` gives each instance's node and the CPUs it holds off it.
 
 ### Kernel Images
 
