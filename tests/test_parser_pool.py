@@ -101,6 +101,16 @@ def test_parse_cpus_available_absent():
     assert tree.hardware.cpus.available_free is None
 
 
+def test_live_pool_without_cpus_available_has_no_free_cpu():
+    def build(sw):
+        sw.begin_node("memory@100000000")
+        sw.property("reg", struct.pack(">QQ", 1 << 32, 1 << 30))
+        sw.end_node()
+
+    tree = DeviceTreeParser().parse_dtb_from_bytes(_dtb(build))
+    assert tree.hardware.cpus.available_free == []
+
+
 def test_parse_topology_memory_base_is_not_the_pool():
     def build(sw):
         sw.begin_node("topology")
