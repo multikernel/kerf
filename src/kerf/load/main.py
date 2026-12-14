@@ -87,24 +87,29 @@ def required_kernel_params(cmdline_parts: List[str], arch: Optional[str] = None)
 @click.command()
 @click.pass_context
 @click.argument("name", required=False)
-@click.option("--kernel", "-k", required=True, help="Path to kernel image file")
+@click.option("--kernel", "-k", help="Path to kernel image file (optional with --qcow2)")
 @click.option("--initrd", "-i", help="Path to initrd image file (optional)")
 @click.option("--cmdline", "-c", help="Boot command line parameters")
 @click.option("--id", type=int, help="Multikernel instance ID (1-511)")
 @click.option("--image", help="Docker image to use as rootfs (e.g., nginx:latest)")
 @click.option("--entrypoint", help="Override image entrypoint for init")
 @click.option("--rootfs-dir", help="Use existing directory as rootfs instead of Docker image")
+@click.option(
+    "--qcow2",
+    help="qcow2 VM image to boot: its root filesystem and, unless --kernel is given, its kernel",
+)
 @click.option("--verbose", "-v", is_flag=True, help="Verbose output")
 def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     ctx: click.Context,
     name: Optional[str],
-    kernel: str,
+    kernel: Optional[str],
     initrd: Optional[str],
     cmdline: Optional[str],
     id: Optional[int],
     image: Optional[str],
     entrypoint: Optional[str],
     rootfs_dir: Optional[str],
+    qcow2: Optional[str],
     verbose: bool,
 ):
     """
@@ -129,9 +134,15 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     kerf-init is added to an --initrd so that kerf start --deny can run it
     first; it does nothing unless a start asks for it.
 
-    When --image or --rootfs-dir is provided, a daxfs image is created and the
+    When --image, --rootfs-dir or --qcow2 is provided, a daxfs image is created and the
     kernel boots directly into daxfs as root filesystem (no initrd needed if
     daxfs is built into the kernel).
+
+    With --qcow2, the root filesystem of a VM image becomes the daxfs root.
+    Its /etc/fstab is emptied in the copy, because the spawn sees no block
+    device. The kernel is taken from the image unless --kernel is given, and
+    the entrypoint defaults to /sbin/init. The initramfs inside the image is
+    not used, and nothing is written back to the image.
 
     If the spawn kernel builds daxfs as a module, pass --initrd with an
     initramfs containing daxfs.ko and an init that loads the module, mounts
@@ -159,6 +170,10 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         # Load with pre-extracted rootfs directory
         kerf load custom --kernel=/boot/vmlinuz --rootfs-dir=/mnt/rootfs \\
                  --entrypoint=/sbin/init
+
+        \b
+        # Boot a VM image, with the kernel it ships
+        kerf load vm1 --qcow2=fedora-cloud.qcow2
     """
     undo = ExitStack()
     try:
@@ -166,12 +181,19 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             click.echo("Error: --image and --rootfs-dir are mutually exclusive", err=True)
             sys.exit(2)
 
+        if qcow2 and (image or rootfs_dir):
+            click.echo("Error: --qcow2 cannot be combined with --image or --rootfs-dir", err=True)
+            sys.exit(2)
+
+        if not kernel and not qcow2:
+            raise click.UsageError("Missing option '--kernel' (required unless --qcow2 is given)")
+
         if rootfs_dir and not entrypoint:
             click.echo("Error: --entrypoint is required when using --rootfs-dir", err=True)
             sys.exit(2)
 
-        if entrypoint and not image and not rootfs_dir:
-            click.echo("Error: --entrypoint requires --image or --rootfs-dir", err=True)
+        if entrypoint and not image and not rootfs_dir and not qcow2:
+            click.echo("Error: --entrypoint requires --image, --rootfs-dir or --qcow2", err=True)
             sys.exit(2)
 
         instance_name, instance_id = resolve_instance(name, id)
@@ -192,18 +214,31 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             click.echo(f"Note: Unload it first: kerf unload {instance_name}", err=True)
             sys.exit(1)
 
-        # Validate kernel file
-        kernel_path = Path(kernel)
-        if not kernel_path.exists():
-            click.echo(f"Error: Kernel image '{kernel}' does not exist", err=True)
-            sys.exit(3)  # File I/O error
+        # Validate kernel file. With --qcow2 it is optional: without it the
+        # kernel of the image is used.
+        kernel_path = None
+        if kernel:
+            kernel_path = Path(kernel)
+            if not kernel_path.exists():
+                click.echo(f"Error: Kernel image '{kernel}' does not exist", err=True)
+                sys.exit(3)  # File I/O error
 
-        if not kernel_path.is_file():
-            click.echo(f"Error: '{kernel}' is not a regular file", err=True)
-            sys.exit(3)
+            if not kernel_path.is_file():
+                click.echo(f"Error: '{kernel}' is not a regular file", err=True)
+                sys.exit(3)
 
-        if verbose:
-            click.echo(f"Kernel image: {kernel_path}")
+            if verbose:
+                click.echo(f"Kernel image: {kernel_path}")
+
+        qcow2_path = None
+        if qcow2:
+            qcow2_path = Path(os.path.abspath(qcow2))
+            if not qcow2_path.is_file():
+                click.echo(f"Error: qcow2 image '{qcow2}' does not exist", err=True)
+                sys.exit(3)
+
+            if verbose:
+                click.echo(f"qcow2 image: {qcow2_path}")
 
         # Validate initrd file if provided
         initrd_path = None
@@ -220,12 +255,14 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             if verbose:
                 click.echo(f"Initrd image: {initrd_path}")
 
-        # Handle Docker image or rootfs directory
+        # Handle Docker image, rootfs directory or qcow2 image
         daxfs_image = None
         init_path = None
         image_id = None
+        kernel_fd = -1  # already open when the kernel comes from a qcow2 image
+        image_kernel_name = ""
 
-        if image or rootfs_dir:
+        if image or rootfs_dir or qcow2:
             undo.callback(release_rootfs, instance_name)
 
         if image:
@@ -300,6 +337,42 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 click.echo(f"Error: {e}", err=True)
                 sys.exit(1)
 
+        elif qcow2:
+            from ..bootkernel import BootKernelError
+            from ..daxfs import DaxfsError
+            from ..loopdev import LoopMountError
+            from ..qcow2 import Qcow2Error
+            from ..vmimage import DEFAULT_ENTRYPOINT, rootfs_from_qcow2
+
+            init_path = entrypoint or DEFAULT_ENTRYPOINT
+
+            try:
+                if verbose:
+                    click.echo(
+                        f"Decoding {qcow2_path}, mounting its root filesystem read-only "
+                        f"and creating the daxfs image for instance {instance_name}..."
+                    )
+
+                from_qcow2 = rootfs_from_qcow2(
+                    str(qcow2_path), instance_name, want_kernel=kernel_path is None
+                )
+                daxfs_image = from_qcow2.daxfs
+                kernel_fd = from_qcow2.kernel_fd
+                image_kernel_name = from_qcow2.kernel_name
+
+                if verbose:
+                    click.echo(f"Daxfs image created at phys=0x{daxfs_image.phys_addr:x}, size={daxfs_image.size}")
+                    click.echo(f"Entrypoint: {init_path}")
+                    if kernel_fd >= 0:
+                        click.echo(f"Kernel taken from the image: /{image_kernel_name}")
+
+            except DaxfsError as e:
+                click.echo(f"Error: Daxfs image creation failed: {e}", err=True)
+                sys.exit(1)
+            except (Qcow2Error, LoopMountError, BootKernelError, VmlinuzError, OSError) as e:
+                click.echo(f"Error: {e}", err=True)
+                sys.exit(1)
+
         # Prepare command line
         cmdline_parts = []
         if cmdline:
@@ -339,22 +412,24 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             click.echo(f"Command line: {cmdline_str if cmdline_str else '(empty)'}")
 
         # Open kernel file, unpacking it first if it is compressed: the
-        # kexec loaders take an ELF vmlinux or a flat Image only
+        # kexec loaders take an ELF vmlinux or a flat Image only. A kernel
+        # taken from a qcow2 image is open already, unpacked and in memory.
         try:
-            with open(kernel_path, "rb") as f:
-                kernel_head = f.read(BZIMAGE_HEADER_SIZE)
-            kernel_is_bzimage = is_bzimage(kernel_head)
-            if kernel_is_bzimage and verbose:
-                click.echo("bzImage detected, extracting embedded vmlinux")
-            if is_compressed_image(kernel_head) and verbose:
-                click.echo("Compressed kernel image detected, unpacking it")
-            if kernel_is_bzimage and kexec_signatures_enforced():
-                click.echo(
-                    "Warning: this host enforces kernel signatures, and a bzImage is "
-                    "loaded as its extracted, unsigned vmlinux. Sign it with 'kerf sign'.",
-                    err=True,
-                )
-            kernel_fd = open_kernel_fd(kernel_path)
+            if kernel_path is not None:
+                with open(kernel_path, "rb") as f:
+                    kernel_head = f.read(BZIMAGE_HEADER_SIZE)
+                kernel_is_bzimage = is_bzimage(kernel_head)
+                if kernel_is_bzimage and verbose:
+                    click.echo("bzImage detected, extracting embedded vmlinux")
+                if is_compressed_image(kernel_head) and verbose:
+                    click.echo("Compressed kernel image detected, unpacking it")
+                if kernel_is_bzimage and kexec_signatures_enforced():
+                    click.echo(
+                        "Warning: this host enforces kernel signatures, and a bzImage is "
+                        "loaded as its extracted, unsigned vmlinux. Sign it with 'kerf sign'.",
+                        err=True,
+                    )
+                kernel_fd = open_kernel_fd(kernel_path)
             # Read from the image now, for kerf start --lockdown to warn from
             lockdown_lsm = image_supports_lockdown(kernel_fd)
         except VmlinuzError as e:
@@ -394,11 +469,17 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             # Record image provenance for kerf show; the kernel only
             # knows about the loaded segments, not the source file
             rootfs_meta = None
-            if image or rootfs_dir:
+            if image or rootfs_dir or qcow2:
+                if image:
+                    rootfs_source, rootfs_origin = "docker", str(rootfs_path)
+                elif qcow2:
+                    rootfs_source, rootfs_origin = "qcow2", str(qcow2_path)
+                else:
+                    rootfs_source, rootfs_origin = "directory", str(rootfs_path)
                 rootfs_meta = {
-                    "source": "docker" if image else "directory",
+                    "source": rootfs_source,
                     "image": image,
-                    "path": str(rootfs_path),
+                    "path": rootfs_origin,
                     "entrypoint": init_path,
                 }
                 if image_id:
@@ -409,8 +490,15 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                         "size": daxfs_image.size,
                     }
             try:
+                if kernel_path is not None:
+                    kernel_meta = inspect_kernel_image(kernel_path)
+                else:
+                    # The kernel of the image is in memory: read it through
+                    # the descriptor and record where it came from instead
+                    kernel_meta = inspect_kernel_image(f"/proc/self/fd/{kernel_fd}")
+                    kernel_meta["path"] = f"{qcow2_path}:/{image_kernel_name}"
                 save_instance_metadata(instance_id, {
-                    "kernel": inspect_kernel_image(kernel_path),
+                    "kernel": kernel_meta,
                     "initrd": inspect_initrd_image(initrd_path) if initrd_path else None,
                     "rootfs": rootfs_meta,
                     "lockdown_lsm": lockdown_lsm,
