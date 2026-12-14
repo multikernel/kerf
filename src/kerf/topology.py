@@ -83,6 +83,19 @@ def format_cpu_ids(cpus: Iterable[int]) -> str:
     return "[" + ", ".join(format_cpu_id(cpu) for cpu in cpus) + "]"
 
 
+def format_cpu_ranges(cpus: Iterable[int]) -> str:
+    """Render APIC ids the way they are written on the command line."""
+    parts = []
+    for cpu in sorted(set(cpus)):
+        if parts and cpu == parts[-1][1] + 1:
+            parts[-1][1] = cpu
+        else:
+            parts.append([cpu, cpu])
+    return ",".join(
+        format_cpu_id(a) if a == b else f"{format_cpu_id(a)}-{format_cpu_id(b)}" for a, b in parts
+    )
+
+
 def _parse_cpulist(text: str) -> List[int]:
     """Expand a sysfs cpulist ("0-3,8") into logical CPU numbers."""
     cpus: List[int] = []

@@ -28,9 +28,11 @@ from kerf.models import (
 )
 from kerf.show.main import (
     _display_kernel_metadata,
+    describe_placement,
     display_baseline_info,
     display_instance_info,
 )
+from kerf.topology import Topology
 
 
 def _tree(cpus, memory):
@@ -214,3 +216,37 @@ def test_no_lockdown_row_when_none_was_requested(metadata, capsys):
     _display_kernel_metadata(metadata)
 
     assert "Lockdown" not in capsys.readouterr().out
+
+
+_CHUNKS = [
+    PoolMemoryRegion(base=0x100000000, size=4 * 1024**3, node=0),
+    PoolMemoryRegion(base=0x200000000, size=4 * 1024**3, node=1),
+]
+_TOPO = Topology("acpi", {cpu: 0 if cpu < 8 else 1 for cpu in range(16)}, lambda cpu: cpu >> 1, True)
+
+
+def test_show_names_the_home_node(capsys):
+    placement = describe_placement([8, 9, 10, 11], [(0x200000000, 2 * 1024**3)], _CHUNKS, _TOPO)
+    display_instance_info({"name": "web", "id": "1"}, placement=placement)
+    out = capsys.readouterr().out
+
+    assert "Node:            1" in out
+    assert "CPUs:            8-11 (4 CPUs, 2 cores)" in out
+    assert "Memory:          2.00 GB" in out
+
+
+def test_show_flags_cpus_off_the_home_node(capsys):
+    placement = describe_placement([6, 7, 8, 9], [(0x200000000, 2 * 1024**3)], _CHUNKS, _TOPO)
+    display_instance_info({"name": "db", "id": "2"}, placement=placement)
+
+    assert "CPUs:            6-9 (4 CPUs, 2 cores; 6-7 on node 0)" in capsys.readouterr().out
+
+
+def test_show_without_node_information_says_nothing_of_nodes(capsys):
+    topo = Topology("sysfs", {}, lambda cpu: cpu, False)
+    placement = describe_placement([4, 5], [], [], topo)
+    display_instance_info({"name": "web", "id": "1"}, placement=placement)
+    out = capsys.readouterr().out
+
+    assert "Node:" not in out
+    assert "CPUs:            4-5 (2 CPUs)" in out
