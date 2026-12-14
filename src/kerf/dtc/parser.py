@@ -184,6 +184,11 @@ class DeviceTreeParser:
         except libfdt.FdtException as e:
             raise ParseError(f"Error parsing memory allocation: {e}") from e
 
+        # The kernel leaves an empty cpus-available out, so a live pool
+        # without one has every CPU lent; only a live pool has chunks.
+        if cpus.available_free is None and memory.regions:
+            cpus.available_free = []
+
         # Parse devices
         devices = self._parse_devices(resources_node)
 
