@@ -43,6 +43,7 @@ from kerf.models import (
 )
 from kerf.init import main as init_main
 from kerf.create import main as create_main
+from kerf.update import main as update_main
 from kerf.topology import Topology
 
 
@@ -63,6 +64,8 @@ def no_host_topology(monkeypatch):
     """Keep placement from reading the real host's firmware and /proc/iomem."""
     monkeypatch.setattr(create_main, "read_topology", lambda: Topology("sysfs", {}, lambda cpu: cpu, False))
     monkeypatch.setattr(create_main, "free_bytes_by_node", lambda _chunks: {})
+    monkeypatch.setattr(update_main, "read_topology", lambda: Topology("sysfs", {}, lambda cpu: cpu, False))
+    monkeypatch.setattr(update_main, "instance_memory_regions", lambda _name: [])
 
 
 @pytest.fixture
