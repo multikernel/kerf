@@ -23,7 +23,7 @@ about each loaded image in an organized format.
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import click
 import libfdt
@@ -33,10 +33,11 @@ from ..baseline import BaselineManager
 from ..dtc.parser import DeviceTreeParser
 from ..exceptions import KernelInterfaceError, ParseError
 from ..metadata import load_instance_metadata
-from ..models import DeviceInfo, GlobalDeviceTree
+from ..models import DeviceInfo, GlobalDeviceTree, PoolMemoryRegion
 from ..pool_diff import ANY_NODE
-from ..resources import get_pool_allocated_bytes
-from ..topology import format_cpu_ids
+from ..resources import get_instance_regions_from_iomem, get_pool_allocated_bytes, home_node
+from ..runtime import DeviceTreeManager
+from ..topology import format_cpu_ids, format_cpu_ranges, read_topology
 from ..utils import get_instance_id_from_name, get_instance_status, resolve_instance
 
 
@@ -325,11 +326,64 @@ def _display_rootfs_metadata(rootfs: Dict, verbose: bool = False):
         )
 
 
+def describe_placement(cpus: List[int], regions: List[Tuple[int, int]],
+                       chunks: List[PoolMemoryRegion], topo) -> Dict[str, Any]:
+    """
+    Where an instance sits: its node, its CPUs and cores, and the CPUs off that node.
+
+    Args:
+        cpus: The instance's CPUs
+        regions: The instance's (base, size) memory regions
+        chunks: The pool chunks, with their nodes
+        topo: Topology of the host
+    """
+    node = home_node(regions, chunks)
+    off: Dict[int, List[int]] = {}
+    for cpu in cpus:
+        cpu_node = topo.node(cpu)
+        if node is not None and cpu_node is not None and cpu_node != node:
+            off.setdefault(cpu_node, []).append(cpu)
+    return {
+        "node": node,
+        "cpus": sorted(cpus),
+        "cores": len(topo.cores(cpus)) if topo.smt_known else None,
+        "off_node": off,
+        "memory_bytes": sum(size for _, size in regions),
+    }
+
+
+def instance_placement(name: str, instance_id: Optional[int],
+                       tree: Optional[GlobalDeviceTree]) -> Optional[Dict[str, Any]]:
+    """describe_placement() for a live instance, or None if the kernel does not say."""
+    try:
+        cpus = DeviceTreeManager().read_instance(name).resources.cpus
+    except (KernelInterfaceError, ParseError):
+        return None
+    regions = get_instance_regions_from_iomem(instance_id, name) if instance_id else []
+    chunks = tree.hardware.memory.regions if tree else []
+    return describe_placement(cpus, regions, chunks, read_topology())
+
+
+def _display_placement(placement: Dict[str, Any]):
+    if placement["node"] is not None:
+        click.echo(f"  Node:            {placement['node']}")
+    cpus = placement["cpus"]
+    detail = f"{len(cpus)} CPUs"
+    if placement["cores"] is not None:
+        detail += f", {placement['cores']} core{'' if placement['cores'] == 1 else 's'}"
+    for node, ids in sorted(placement["off_node"].items()):
+        detail += f"; {format_cpu_ranges(ids)} on node {node}"
+    click.echo(f"  CPUs:            {format_cpu_ranges(cpus)} ({detail})")
+    if placement["memory_bytes"]:
+        click.echo(f"  Memory:          {placement['memory_bytes'] / (1024**3):.2f} GB")
+
+
 def display_instance_info(
     instance_info: Dict[str, Any],
     image: Optional[Dict[str, str]] = None,
     verbose: bool = False,
     metadata: Optional[Dict] = None,
+    placement: Optional[Dict[str, Any]] = None,
 ):
     """
     Display formatted instance information.
@@ -339,6 +393,7 @@ def display_instance_info(
         image: What the kernel says about the loaded image, if there is one
         verbose: Whether to show verbose information
         metadata: Optional load metadata recorded by kerf load
+        placement: Where the instance sits, from describe_placement()
     """
     if not image:
         # A record without a loaded image is left over from an earlier load
@@ -358,6 +413,8 @@ def display_instance_info(
         click.echo(f"  ID:              {instance_id}")
     if status:
         click.echo(f"  Status:          {status}")
+    if placement:
+        _display_placement(placement)
 
     # Kernel image information from the kernel plus load metadata
     if image:
@@ -447,10 +504,16 @@ def show(name: Optional[str], verbose: bool):
 
             image = read_loaded_image(instance_id)
 
+            try:
+                tree = BaselineManager().read_baseline()
+            except (ParseError, KernelInterfaceError):
+                tree = None
+
             # Display information
             display_instance_info(
                 instance_info, image, verbose,
                 metadata=load_instance_metadata(instance_id),
+                placement=instance_placement(name, instance_id, tree),
             )
         else:
             # Show all instances and baseline
@@ -458,6 +521,7 @@ def show(name: Optional[str], verbose: bool):
 
             # Try to read and display baseline
             baseline_manager = BaselineManager()
+            tree = None
             try:
                 tree = baseline_manager.read_baseline()
             except ParseError:
@@ -488,6 +552,7 @@ def show(name: Optional[str], verbose: bool):
                 instance_id_str = instance_info.get("id")
 
                 image = None
+                instance_id = None
                 if instance_id_str:
                     try:
                         instance_id = int(instance_id_str)
@@ -498,6 +563,7 @@ def show(name: Optional[str], verbose: bool):
                 display_instance_info(
                     instance_info, image, verbose,
                     metadata=load_instance_metadata(instance_id) if image else None,
+                    placement=instance_placement(inst_name, instance_id, tree),
                 )
 
             click.echo()

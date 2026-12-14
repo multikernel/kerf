@@ -59,6 +59,7 @@ from ..topology import (
     cpu_numa_nodes,
     format_cpu_id,
     format_cpu_ids,
+    format_cpu_ranges,
     logical_to_physical,
     node_for_cpus,
     read_topology,
@@ -499,19 +500,6 @@ def parse_memory_request(spec: str) -> Dict[int, int]:
     return requested
 
 
-def _cpu_ranges(cpus: List[int]) -> str:
-    """Render APIC ids the way they are written on the command line."""
-    parts = []
-    for cpu in sorted(set(cpus)):
-        if parts and cpu == parts[-1][1] + 1:
-            parts[-1][1] = cpu
-        else:
-            parts.append([cpu, cpu])
-    return ",".join(
-        format_cpu_id(a) if a == b else f"{format_cpu_id(a)}-{format_cpu_id(b)}" for a, b in parts
-    )
-
-
 def pick_memory_node(cpu_list: List[int],
                      pool_cpus: Optional[set] = None,
                      pool_regions: Optional[List[PoolMemoryRegion]] = None
@@ -533,7 +521,7 @@ def pick_memory_node(cpu_list: List[int],
     """
     node = node_for_cpus(cpu_list, cpu_numa_nodes())
     if node is not None:
-        return node, f"from CPUs {_cpu_ranges(cpu_list)}"
+        return node, f"from CPUs {format_cpu_ranges(cpu_list)}"
 
     # A CPU the pool already took is offline, so neither sysfs nor
     # /proc/cpuinfo places it any more; its chunks still do.
