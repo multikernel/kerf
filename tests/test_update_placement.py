@@ -14,7 +14,6 @@
 
 """kerf update growing and shrinking an instance by whole cores on its node."""
 
-import contextlib
 import struct
 
 import libfdt
