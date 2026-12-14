@@ -17,6 +17,7 @@
 import pytest
 
 from kerf.topology import (
+    HostPaths,
     cpu_id_name,
     cpu_numa_nodes,
     logical_to_apic,
@@ -24,6 +25,15 @@ from kerf.topology import (
     logical_to_physical,
     node_for_cpus,
 )
+
+
+def _host(tmp_path, node_root, cpuinfo, cpu_root=None, madt=None):
+    """Firmware-less host paths, so the tables of the machine running the tests stay out."""
+    missing = str(tmp_path / "missing")
+    return HostPaths(
+        cpuinfo=cpuinfo, cpu_root=cpu_root or missing, node_root=node_root, madt=madt or missing,
+        srat=missing, dt_root=missing, memory_root=missing, cpuid_dev=missing,
+    )
 
 
 def _cpuinfo(tmp_path, apic_of_cpu):
@@ -61,7 +71,7 @@ def test_single_node_places_every_cpu(tmp_path):
     cpuinfo = _cpuinfo(tmp_path, {0: 0, 1: 2, 2: 4, 3: 6})
     node_root = _node_root(tmp_path, {0: "0-3"})
 
-    mapping = cpu_numa_nodes(node_root, cpuinfo)
+    mapping = cpu_numa_nodes(_host(tmp_path, node_root, cpuinfo))
 
     assert mapping == {0: 0, 2: 0, 4: 0, 6: 0}
     assert node_for_cpus([2, 4], mapping) == 0
@@ -71,7 +81,7 @@ def test_two_nodes_keep_their_own_cpus(tmp_path):
     cpuinfo = _cpuinfo(tmp_path, {0: 0, 1: 2, 2: 4, 3: 6})
     node_root = _node_root(tmp_path, {0: "0,1", 1: "2-3"})
 
-    mapping = cpu_numa_nodes(node_root, cpuinfo)
+    mapping = cpu_numa_nodes(_host(tmp_path, node_root, cpuinfo))
 
     assert mapping == {0: 0, 2: 0, 4: 1, 6: 1}
     assert node_for_cpus([4, 6], mapping) == 1
@@ -81,7 +91,7 @@ def test_cpus_split_across_nodes_follow_the_lowest_apic_id(tmp_path):
     cpuinfo = _cpuinfo(tmp_path, {0: 0, 1: 2, 2: 4, 3: 6})
     node_root = _node_root(tmp_path, {0: "0,1", 1: "2-3"})
 
-    mapping = cpu_numa_nodes(node_root, cpuinfo)
+    mapping = cpu_numa_nodes(_host(tmp_path, node_root, cpuinfo))
 
     assert node_for_cpus([2, 4], mapping) == 0
     assert node_for_cpus([4, 2], mapping) == 0
@@ -92,7 +102,7 @@ def test_offline_cpus_are_absent_from_the_mapping(tmp_path):
     cpuinfo = _cpuinfo(tmp_path, {0: 0})
     node_root = _node_root(tmp_path, {0: "0"})
 
-    mapping = cpu_numa_nodes(node_root, cpuinfo)
+    mapping = cpu_numa_nodes(_host(tmp_path, node_root, cpuinfo))
 
     assert node_for_cpus([2, 4], mapping) is None
 
@@ -100,19 +110,19 @@ def test_offline_cpus_are_absent_from_the_mapping(tmp_path):
 def test_missing_files_leave_the_node_undecided(tmp_path):
     missing = str(tmp_path / "nowhere")
 
-    assert not cpu_numa_nodes(missing, missing)
+    assert not cpu_numa_nodes(_host(tmp_path, missing, missing))
     assert node_for_cpus([0, 1], {}) is None
 
     cpuinfo = _cpuinfo(tmp_path, {0: 0})
-    assert not cpu_numa_nodes(missing, cpuinfo)
-    assert not cpu_numa_nodes(_node_root(tmp_path, {0: "0"}), missing)
+    assert not cpu_numa_nodes(_host(tmp_path, missing, cpuinfo))
+    assert not cpu_numa_nodes(_host(tmp_path, _node_root(tmp_path, {0: "0"}), missing))
 
 
 def test_memoryless_node_with_no_cpus_is_skipped(tmp_path):
     cpuinfo = _cpuinfo(tmp_path, {0: 0, 1: 2})
     node_root = _node_root(tmp_path, {0: "0-1", 1: ""})
 
-    assert cpu_numa_nodes(node_root, cpuinfo) == {0: 0, 2: 0}
+    assert cpu_numa_nodes(_host(tmp_path, node_root, cpuinfo)) == {0: 0, 2: 0}
 
 
 def _arm64_cpu_root(tmp_path, cpus):
@@ -170,7 +180,7 @@ def test_physical_ids_are_mpidrs_where_cpuinfo_has_no_apic_ids(tmp_path):
     node_root = _node_root(tmp_path, {0: "0"})
 
     assert logical_to_physical(str(cpuinfo), cpu_root, "") == {0: 2}
-    assert cpu_numa_nodes(node_root, str(cpuinfo), cpu_root, "") == {2: 0}
+    assert cpu_numa_nodes(_host(tmp_path, node_root, str(cpuinfo), cpu_root)) == {2: 0}
 
 
 def test_physical_ids_are_hart_ids_on_riscv(tmp_path):
