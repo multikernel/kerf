@@ -24,13 +24,15 @@ import os
 import platform
 import re
 import struct
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 NODE_ROOT = "/sys/devices/system/node"
 CPUINFO = "/proc/cpuinfo"
 CPU_ROOT = "/sys/devices/system/cpu"
 MADT = "/sys/firmware/acpi/tables/APIC"
+SRAT = "/sys/firmware/acpi/tables/SRAT"
 
 # ACPI MADT: the table header, and the GICC entry that describes an arm64 CPU
 MADT_HEADER_SIZE = 44
@@ -38,6 +40,13 @@ MADT_GICC = 0x0B
 MADT_GICC_UID = 8
 MADT_GICC_MPIDR = 68
 MADT_GICC_ENABLED = 1
+
+SRAT_HEADER_SIZE = 48
+SRAT_APIC = 0
+SRAT_MEMORY = 1
+SRAT_X2APIC = 2
+SRAT_GICC = 3
+SRAT_ENABLED = 1
 
 _NODE_DIR = re.compile(r"^node(\d+)$")
 
@@ -134,6 +143,79 @@ def _madt_mpidrs(madt_path: str) -> Dict[int, int]:
                 mpidr_of[uid] = struct.unpack_from("<Q", madt, offset + MADT_GICC_MPIDR)[0]
         offset += length
     return mpidr_of
+
+
+@dataclass(frozen=True)
+class SratInfo:
+    """What the SRAT says: proximity domain per physical CPU ID, and per memory range."""
+
+    cpu_domains: Dict[int, int]
+    memory: List[Tuple[int, int, int]]
+
+
+def _srat_entry(table: bytes, offset: int, entry_type: int, uid_mpidr: Dict[int, int]):
+    """Decode one SRAT entry into ("cpu", id, domain), ("memory", (base, size), domain) or None."""
+    if entry_type == SRAT_APIC:
+        low, apic, flags = struct.unpack_from("<BBI", table, offset + 2)
+        if flags & SRAT_ENABLED:
+            high = int.from_bytes(table[offset + 9:offset + 12], "little")
+            return "cpu", apic, low | high << 8
+    elif entry_type == SRAT_X2APIC:
+        domain, apic, flags = struct.unpack_from("<III", table, offset + 4)
+        if flags & SRAT_ENABLED:
+            return "cpu", apic, domain
+    elif entry_type == SRAT_GICC:
+        domain, uid, flags = struct.unpack_from("<III", table, offset + 2)
+        if flags & SRAT_ENABLED and uid in uid_mpidr:
+            return "cpu", uid_mpidr[uid], domain
+    elif entry_type == SRAT_MEMORY:
+        domain = struct.unpack_from("<I", table, offset + 2)[0]
+        base, size = struct.unpack_from("<QQ", table, offset + 8)
+        flags = struct.unpack_from("<I", table, offset + 28)[0]
+        if flags & SRAT_ENABLED:
+            return "memory", (base, size), domain
+    return None
+
+
+def read_srat(srat_path: str = SRAT, madt_path: str = MADT) -> Optional[SratInfo]:
+    """
+    Read the proximity domain of every CPU and memory range from the ACPI SRAT.
+
+    The SRAT describes CPUs the host does not run as well as those it
+    does, which is what places a pool CPU once the host has let it go.
+
+    Args:
+        srat_path: File to read instead of /sys/firmware/acpi/tables/SRAT
+        madt_path: MADT that turns the processor UIDs of arm64 entries into MPIDRs
+
+    Returns:
+        The domains, or None if there is no readable SRAT
+    """
+    try:
+        with open(srat_path, "rb") as f:
+            table = f.read()
+    except OSError:
+        return None
+    if len(table) < SRAT_HEADER_SIZE:
+        return None
+
+    uid_mpidr: Optional[Dict[int, int]] = None
+    cpu_domains: Dict[int, int] = {}
+    memory: List[Tuple[int, int, int]] = []
+    offset = SRAT_HEADER_SIZE
+    while offset + 2 <= len(table):
+        entry_type, length = table[offset], table[offset + 1]
+        if length < 2 or offset + length > len(table):
+            break
+        if entry_type == SRAT_GICC and uid_mpidr is None:
+            uid_mpidr = _madt_mpidrs(madt_path)
+        decoded = _srat_entry(table, offset, entry_type, uid_mpidr or {})
+        if decoded and decoded[0] == "cpu":
+            cpu_domains[decoded[1]] = decoded[2]
+        elif decoded:
+            memory.append((decoded[1][0], decoded[1][1], decoded[2]))
+        offset += length
+    return SratInfo(cpu_domains=cpu_domains, memory=memory)
 
 
 def logical_to_mpidr(cpu_root: str = CPU_ROOT, madt_path: str = MADT) -> Dict[int, int]:
