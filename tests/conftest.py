@@ -42,6 +42,8 @@ from kerf.models import (
     WorkloadType,
 )
 from kerf.init import main as init_main
+from kerf.create import main as create_main
+from kerf.topology import Topology
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +56,13 @@ def boot_cpu_is_zero(monkeypatch):
 def on_x86(monkeypatch):
     """Physical CPU IDs are written per architecture; a test of another one asks for it."""
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
+
+
+@pytest.fixture(autouse=True)
+def no_host_topology(monkeypatch):
+    """Keep placement from reading the real host's firmware and /proc/iomem."""
+    monkeypatch.setattr(create_main, "read_topology", lambda: Topology("sysfs", {}, lambda cpu: cpu, False))
+    monkeypatch.setattr(create_main, "free_bytes_by_node", lambda _chunks: {})
 
 
 @pytest.fixture
