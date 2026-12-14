@@ -32,7 +32,7 @@ def _host(tmp_path, node_root, cpuinfo, cpu_root=None, madt=None):
     missing = str(tmp_path / "missing")
     return HostPaths(
         cpuinfo=cpuinfo, cpu_root=cpu_root or missing, node_root=node_root, madt=madt or missing,
-        srat=missing, dt_root=missing, memory_root=missing, cpuid_dev=missing,
+        srat=missing, dt_root=missing, memory_root=missing, cpuid_dev=missing, x86_topo=missing,
     )
 
 

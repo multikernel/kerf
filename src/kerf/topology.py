@@ -36,6 +36,7 @@ SRAT = "/sys/firmware/acpi/tables/SRAT"
 DT_ROOT = "/sys/firmware/devicetree/base"
 MEMORY_ROOT = "/sys/devices/system/memory"
 CPUID_DEV = "/dev/cpu/0/cpuid"
+X86_TOPO = "/sys/kernel/debug/x86/topo/domains"
 
 # ACPI MADT: the table header, and the GICC entry that describes an arm64 CPU
 MADT_HEADER_SIZE = 44
@@ -57,6 +58,7 @@ _NODE_DIR = re.compile(r"^node(\d+)$")
 _MEMORY_DIR = re.compile(r"^memory(\d+)$")
 _CORE_DIR = re.compile(r"^core\d+$")
 _THREAD_DIR = re.compile(r"^thread\d+$")
+_THREAD_DOMAIN = re.compile(r"^domain:\s*Thread\s+shift:\s*(\d+)")
 
 
 def cpu_id_name() -> str:
@@ -319,6 +321,7 @@ class HostPaths:
     dt_root: str = DT_ROOT
     memory_root: str = MEMORY_ROOT
     cpuid_dev: str = CPUID_DEV
+    x86_topo: str = X86_TOPO
 
 
 class Topology:
@@ -439,33 +442,27 @@ def _sibling_shift(siblings: List[List[int]]) -> Optional[int]:
     return max(widths) if widths else None
 
 
-def _cpuinfo_smt_shift(cpuinfo_path: str) -> Optional[int]:
-    """Width of the SMT field from the threads per core /proc/cpuinfo reports on x86."""
-    fields: Dict[str, int] = {}
+def _debugfs_smt_shift(domains_path: str) -> Optional[int]:
+    """Width of the SMT field from the x86 topology the kernel shows in debugfs."""
     try:
-        with open(cpuinfo_path, "r", encoding="utf-8") as f:
+        with open(domains_path, "r", encoding="utf-8") as f:
             for line in f:
-                key, sep, value = line.partition(":")
-                key = key.strip()
-                if sep and key in ("siblings", "cpu cores") and key not in fields:
-                    number = _int_or_none(value.strip())
-                    if number:
-                        fields[key] = number
+                match = _THREAD_DOMAIN.match(line)
+                if match:
+                    return int(match.group(1))
     except OSError:
-        return None
-    if len(fields) < 2:
-        return None
-    return (fields["siblings"] // fields["cpu cores"] - 1).bit_length()
+        pass
+    return None
 
 
 def _x86_smt_shift(paths: HostPaths, siblings: List[List[int]]) -> Optional[int]:
-    # A host that pooled one thread of every core shows no sibling pair, but
-    # still reports how many threads a core has.
+    # A host that pooled one thread of every core shows no sibling pair, and
+    # the siblings and cpu cores of /proc/cpuinfo count online CPUs only.
     shift = _sibling_shift(siblings)
     if shift is None:
-        shift = _cpuinfo_smt_shift(paths.cpuinfo)
-    if shift is None:
         shift = _cpuid_smt_shift(paths.cpuid_dev)
+    if shift is None:
+        shift = _debugfs_smt_shift(paths.x86_topo)
     return shift
 
 
