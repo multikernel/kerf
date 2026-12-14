@@ -181,3 +181,7 @@ def test_grow_adds_cores_on_the_home_node():
 def test_grow_fails_when_home_node_is_full():
     with pytest.raises(ResourceError, match="node 0"):
         grow_cores(TOPO, UNIVERSE, set(range(8, 16)), {}, [2, 3], 2, 0)
+
+
+def test_unknown_memory_nodes_skip_the_memory_check():
+    assert _pick({8, 9}, 1, memory={-1: 0}).node == 1

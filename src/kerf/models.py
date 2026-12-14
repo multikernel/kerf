@@ -153,6 +153,7 @@ class InstanceResources:
     memory_bytes: int
     devices: List[str]  # List of device references
     virtio: List[str] = None  # --virtio entries, "kind" or "kind:name", e.g. ["net", "input:keyboard"]
+    numa_node: Optional[int] = None  # Node the kernel takes the memory from; None leaves it the choice
 
 
 @dataclass

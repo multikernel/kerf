@@ -367,6 +367,8 @@ class OverlayGenerator:
             fdt_sw.property("cpus", pack_cpu_ids(instance.resources.cpus))
 
             fdt_sw.property_u64("memory-bytes", instance.resources.memory_bytes)
+            if instance.resources.numa_node is not None:
+                fdt_sw.property_u32("numa-nodes", instance.resources.numa_node)
 
             if instance.resources.virtio:
                 fdt_sw.begin_node("virtio")

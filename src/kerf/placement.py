@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .exceptions import ResourceError
+from .resources import known_cpu_ids
 from .topology import format_cpu_id, format_cpu_ids
 
 HOST = "host"
@@ -127,6 +128,7 @@ def pick_cores(topo, universe: Set[int], free: Set[int], kinds: Dict[int, int],
     """
     eligible = _by_node_and_kind(topo, whole_free_cores(topo, universe, free), kinds)
     nodes_known = any(topo.node(cpu) is not None for cpu in universe)
+    memory_known = any(n >= 0 for n in free_memory)
 
     def fits(group: Tuple[Optional[int], int]) -> bool:
         group_node, _ = group
@@ -136,7 +138,9 @@ def pick_cores(topo, universe: Set[int], free: Set[int], kinds: Dict[int, int],
             return False
         if not nodes_known:
             return True
-        return group_node is not None and free_memory.get(group_node, 0) >= memory_bytes
+        if group_node is None:
+            return False
+        return not memory_known or free_memory.get(group_node, 0) >= memory_bytes
 
     candidates = [g for g in eligible if fits(g)]
     if not candidates:
@@ -147,6 +151,16 @@ def pick_cores(topo, universe: Set[int], free: Set[int], kinds: Dict[int, int],
         )
     best = min(candidates, key=lambda g: (-len(eligible[g]), -1 if g[0] is None else g[0], g[1]))
     return Placement(node=best[0], cpus=_choose(topo, universe, eligible[best], count))
+
+
+def cpu_owners(tree) -> Dict[int, str]:
+    """Who holds each CPU that is not free in the pool: an instance, or the host."""
+    pool = set(tree.hardware.cpus.available) | set(tree.hardware.cpus.unclaimed)
+    owners = {cpu: HOST for cpu in known_cpu_ids(tree) - pool}
+    for name, instance in tree.instances.items():
+        for cpu in instance.resources.cpus:
+            owners[cpu] = name
+    return owners
 
 
 def node_of_cpus(topo, cpus: Iterable[int]) -> Optional[int]:

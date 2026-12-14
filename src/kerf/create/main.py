@@ -35,10 +35,12 @@ from ..vnet import Vnet, VnetError
 from ..resources import (
     validate_cpu_allocation,
     get_available_cpus,
+    free_bytes_by_node,
     known_cpu_ids,
 )
+from ..placement import cpu_list_warnings, cpu_owners, node_of_cpus, pick_cores
 from ..exceptions import ValidationError, KernelInterfaceError, ResourceError, ParseError
-from ..topology import cpu_id_name, format_cpu_id
+from ..topology import cpu_id_name, format_cpu_id, format_cpu_ids, read_topology
 
 
 def parse_cpu_id(text: str) -> int:
@@ -110,42 +112,6 @@ def expand_cpu_ranges(ranges: Iterable[Tuple[int, int]], known: Iterable[int]) -
         cpus.update((start, end))
         cpus.update(cpu for cpu in known if start < cpu < end)
     return sorted(cpus)
-
-
-def _find_consecutive_cpus(cpu_list: List[int], count: int) -> Optional[List[int]]:
-    """Find a consecutive range of CPUs in the list."""
-    for i in range(len(cpu_list) - count + 1):
-        is_consecutive = all(cpu_list[i + j + 1] == cpu_list[i + j] + 1 for j in range(count - 1))
-        if is_consecutive:
-            return cpu_list[i : i + count]
-    return None
-
-
-def allocate_cpus_from_pool(tree, count: int) -> List[int]:
-    """
-    Allocate specified number of CPUs from available pool.
-
-    Prefers a run of consecutive IDs, which are usually neighbours.
-
-    Args:
-        tree: GlobalDeviceTree to analyze
-        count: Number of CPUs to allocate
-
-    Returns:
-        List of allocated CPU IDs (sorted)
-
-    Raises:
-        ResourceError: If not enough CPUs available
-    """
-    available = sorted(get_available_cpus(tree))
-
-    if len(available) < count:
-        raise ResourceError(
-            f"Not enough {cpu_id_name()}s available: requested {count}, "
-            f"but only {len(available)} available in pool"
-        )
-
-    return _find_consecutive_cpus(available, count) or available[:count]
 
 
 def parse_memory_spec(memory_spec: str) -> int:
@@ -269,6 +235,71 @@ def _route(instance_name: str, index: int, address: str) -> None:
                    err=True)
 
 
+def place_cpus(tree, cpu_ranges, cores: Optional[int], node: Optional[int],
+               memory_bytes: int, warnings: List[str]) -> Tuple[List[int], Optional[int]]:
+    """
+    Pick the CPUs of a new instance and the NUMA node of its memory.
+
+    Args:
+        tree: The pool as it is now
+        cpu_ranges: --cpus as parsed, or None when cores is given
+        cores: --cores, or None
+        node: --node, or None
+        memory_bytes: --memory
+        warnings: Collects what is wrong with a hand-picked CPU list
+
+    Returns:
+        The CPUs, and the node to ask the kernel for (None to leave it the choice)
+
+    Raises:
+        ResourceError: If the CPUs or the memory do not fit where asked
+    """
+    topo = read_topology()
+    universe = known_cpu_ids(tree)
+    free_memory = free_bytes_by_node(tree.hardware.memory.regions)
+    memory_known = any(n >= 0 for n in free_memory)
+
+    if cores is not None:
+        placement = pick_cores(topo, universe, get_available_cpus(tree), tree.hardware.cpus.kinds,
+                               free_memory, cores, memory_bytes, node)
+        return placement.cpus, placement.node if memory_known else None
+
+    cpu_list = expand_cpu_ranges(cpu_ranges, universe)
+    if node is not None:
+        off = [cpu for cpu in cpu_list if topo.node(cpu) not in (None, node)]
+        if off:
+            raise ResourceError(
+                f"{cpu_id_name()}s {format_cpu_ids(off)} are on node {topo.node(off[0])}, not node {node}"
+            )
+    home = node if node is not None else node_of_cpus(topo, cpu_list)
+    owners = {cpu: who for cpu, who in cpu_owners(tree).items() if cpu not in cpu_list}
+    warnings.extend(cpu_list_warnings(topo, universe, cpu_list, owners, home))
+    if home is None or not memory_known:
+        return cpu_list, None
+    if free_memory.get(home, 0) < memory_bytes:
+        raise ResourceError(
+            f"Node {home} has {free_memory.get(home, 0) >> 20} MB of pool memory free, "
+            f"{memory_bytes >> 20} MB asked for"
+        )
+    return cpu_list, home
+
+
+def _warn(warnings: List[str]) -> None:
+    for warning in warnings:
+        click.echo(f"Warning: {warning}", err=True)
+
+
+def _echo_placement(resources) -> None:
+    cpu_list = resources.cpus
+    core_count = len(read_topology().cores(cpu_list))
+    if resources.numa_node is not None:
+        click.echo(f"  Node: {resources.numa_node}")
+    click.echo(
+        f"  CPUs: {', '.join(map(format_cpu_id, cpu_list))} "
+        f"({len(cpu_list)} CPUs, {core_count} core{'' if core_count == 1 else 's'})"
+    )
+
+
 @click.command(context_settings={"allow_extra_args": True})
 @click.pass_context
 @click.argument("name", required=False)
@@ -281,13 +312,19 @@ def _route(instance_name: str, index: int, address: str) -> None:
     help='Explicit CPU allocation by physical ID, the APIC ID on x86 or the MPIDR on arm64 '
     '(e.g., "128", "128-134" for range, "128,130,132" for list, "0x100-0x103" in hex), '
     'not logical CPU numbers; "kerf cpus" lists them. A range takes the CPUs that exist in it. '
-    'Mutually exclusive with --cpu-count',
+    'Mutually exclusive with --cores',
 )
 @click.option(
-    "--cpu-count",
+    "--cores",
     type=int,
-    help="Auto-allocate specified number of CPUs from available pool. "
-    "Mutually exclusive with --cpus",
+    help="Number of whole cores to take from the pool, every thread of each, all on "
+    "one NUMA node. Mutually exclusive with --cpus",
+)
+@click.option(
+    "--node",
+    type=int,
+    help="NUMA node for the instance's CPUs and memory (default: the node of --cpus, "
+    "or the one with the most free cores)",
 )
 @click.option(
     "--memory", "-m", help='Memory allocation (e.g., "2GB", "2048MB", or bytes)'
@@ -325,7 +362,8 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     name: Optional[str],
     instance_id: Optional[int],
     cpus: Optional[str],
-    cpu_count: Optional[int],
+    cores: Optional[int],
+    node: Optional[int],
     memory: str,
     devices: Optional[str],
     virtio: Optional[str],
@@ -363,12 +401,16 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         kerf create web-server --cpus=128 --memory=2GB
 
         \b
-        # Create instance with auto-allocated CPU count
-        kerf create web-server --cpu-count=4 --memory=2GB
+        # Create instance on two whole cores of the roomiest NUMA node
+        kerf create web-server --cores=2 --memory=2GB
+
+        \b
+        # Create instance on two whole cores of NUMA node 1
+        kerf create web-server --cores=2 --node=1 --memory=2GB
 
         \b
         # Validate without applying
-        kerf create web-server --cpu-count=4 --memory=2GB --dry-run
+        kerf create web-server --cores=2 --memory=2GB --dry-run
 
         \b
         # Recreate an instance from 'kerf dump web-server -o web.dtb'
@@ -390,7 +432,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                 flag
                 for flag, value in (
                     ("--cpus", cpus),
-                    ("--cpu-count", cpu_count),
+                    ("--cores", cores),
                     ("--memory", memory),
                     ("--devices", devices),
                 )
@@ -432,28 +474,26 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             click.echo("Error: --memory is required unless --input is given", err=True)
             sys.exit(2)
 
-        # Validate that exactly one of --cpus or --cpu-count is provided
-        if cpus and cpu_count is not None:
-            click.echo(
-                "Error: --cpus and --cpu-count are mutually exclusive. Specify either explicit CPUs (--cpus) or a count (--cpu-count)",
-                err=True,
-            )
+        if cpus and cores is not None:
+            click.echo("Error: --cpus and --cores are mutually exclusive", err=True)
             sys.exit(2)
 
-        if not cpus and cpu_count is None:
-            click.echo("Error: Either --cpus or --cpu-count must be specified", err=True)
+        if not cpus and cores is None:
+            click.echo("Error: Either --cpus or --cores must be specified", err=True)
             sys.exit(2)
 
-        # Parse CPU specification
-        is_count = cpu_count is not None
-        if is_count:
-            if cpu_count <= 0:
-                click.echo(f"Error: CPU count must be positive, got {cpu_count}", err=True)
-                sys.exit(2)
-            cpu_spec_value = cpu_count
-        else:
+        if cores is not None and cores <= 0:
+            click.echo(f"Error: --cores must be positive, got {cores}", err=True)
+            sys.exit(2)
+
+        if node is not None and node < 0:
+            click.echo(f"Error: --node must not be negative, got {node}", err=True)
+            sys.exit(2)
+
+        cpu_ranges = None
+        if cpus:
             try:
-                cpu_spec_value = parse_cpu_ranges(cpus)
+                cpu_ranges = parse_cpu_ranges(cpus)
             except ValueError as e:
                 click.echo(f"Error: Invalid {cpu_id_name()} specification '{cpus}': {e}", err=True)
                 sys.exit(2)
@@ -486,9 +526,12 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         # Initialize manager
         manager = DeviceTreeManager()
 
+        warnings: List[str] = []
+
         # Define operation to create instance
         def create_instance_operation(current):
             """Operation function to create instance in device tree."""
+            warnings.clear()
             if manager.has_instance(name):
                 raise ResourceError(f"Instance '{name}' already exists")
             if name in current.instances:
@@ -514,21 +557,17 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             else:
                 final_instance_id = None
 
-            # Allocate CPUs based on specification
-            if is_count:
-                cpu_list = allocate_cpus_from_pool(modified, cpu_spec_value)
-            else:
-                cpu_list = expand_cpu_ranges(cpu_spec_value, known_cpu_ids(modified))
+            cpu_list, home = place_cpus(modified, cpu_ranges, cores, node, memory_bytes, warnings)
 
             # Validate CPU allocation (against baseline and existing instances)
             validate_cpu_allocation(modified, cpu_list)
 
             device_nodes = []
             for ref in device_list:
-                node = modified.hardware.find_device(ref)
-                if node is None:
+                device_node = modified.hardware.find_device(ref)
+                if device_node is None:
                     raise ResourceError(f"Device '{ref}' is not in the pool")
-                device_nodes.append(node)
+                device_nodes.append(device_node)
 
             resources = InstanceResources(
                 cpus=cpu_list,
@@ -536,6 +575,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                 memory_bytes=memory_bytes,
                 devices=device_nodes,
                 virtio=virtio_kinds,
+                numa_node=home,
             )
 
             # Create instance
@@ -560,12 +600,9 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
                 # Get instance details from modified tree
                 instance = modified.instances[name]
 
+                _warn(warnings)
                 click.echo(f"✓ Validation passed for instance '{name}'")
-                if is_count:
-                    cpus_str = ", ".join(map(format_cpu_id, instance.resources.cpus))
-                    click.echo(f"  CPUs: {cpu_spec_value} CPUs auto-allocated: {cpus_str}")
-                else:
-                    click.echo(f"  CPUs: {', '.join(map(format_cpu_id, instance.resources.cpus))}")
+                _echo_placement(instance.resources)
                 click.echo(f"  Memory: {memory}")
                 if instance.resources.devices:
                     click.echo(f"  Devices: {', '.join(instance.resources.devices)}")
@@ -593,6 +630,7 @@ def create(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
             tx_id = manager.apply_operation(create_instance_operation)
 
+            _warn(warnings)
             click.echo(f"✓ Created instance '{name}' (transaction {tx_id})")
             for index, address in virtio_addresses(virtio_kinds).items():
                 _route(name, index, address)

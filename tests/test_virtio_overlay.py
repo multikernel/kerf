@@ -79,3 +79,19 @@ def test_a_net_device_may_carry_its_host_side_address():
     for bad in (["net:eth0"], ["net:fe80::1"], ["net:192.168.1.50", "net:192.168.1.50"]):
         with pytest.raises(ValueError):
             virtio_nodes(bad)
+
+
+def test_instance_create_carries_its_numa_node():
+    instance = _instance([])
+    instance.resources.numa_node = 1
+    fdt = libfdt.Fdt(OverlayGenerator()._create_overlay_dtb({"web": instance}, {}, set()))
+    resources = fdt.path_offset("/fragment@0/__overlay__/instance-create/resources")
+
+    assert fdt.getprop(resources, "numa-nodes").as_uint32() == 1
+
+
+def test_instance_create_without_a_node_leaves_it_to_the_kernel():
+    fdt = libfdt.Fdt(OverlayGenerator()._create_overlay_dtb({"web": _instance([])}, {}, set()))
+    resources = fdt.path_offset("/fragment@0/__overlay__/instance-create/resources")
+
+    assert fdt.getprop(resources, "numa-nodes", quiet=(libfdt.NOTFOUND,)) == -libfdt.NOTFOUND
