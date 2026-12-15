@@ -307,4 +307,3 @@ class TestIsCompressedImage:
         assert not is_compressed_image(make_elf64())
         assert not is_compressed_image(make_flat_image())
         assert not is_compressed_image(make_bzimage(gzip.compress(make_elf64())))
-
