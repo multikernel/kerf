@@ -36,7 +36,8 @@ from ..initrd import InitrdError, open_initrd_with_kerf_init
 from ..instance import KEXEC_FILE_DEBUG, busy_note, load_image
 from ..lockdown import image_supports_lockdown
 from ..rootfs import release_rootfs
-from ..utils import resolve_instance
+from ..models import InstanceState
+from ..utils import get_instance_status, resolve_instance
 from ..signature import kexec_signatures_enforced
 from ..vmlinuz import (
     BZIMAGE_HEADER_SIZE,
@@ -176,6 +177,20 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         instance_name, instance_id = resolve_instance(name, id)
         if verbose:
             click.echo(f"Instance name: {instance_name} (ID: {instance_id})")
+
+        # Building a rootfs replaces the one a loaded kernel boots or runs from
+        status = (get_instance_status(instance_name) or "").lower()
+        if status == InstanceState.ACTIVE.value:
+            click.echo(f"Error: Instance '{instance_name}' is running.", err=True)
+            click.echo(
+                f"Note: Stop it and unload it first: kerf kill {instance_name}; "
+                f"kerf unload {instance_name}", err=True
+            )
+            sys.exit(1)
+        if status == InstanceState.LOADED.value:
+            click.echo(f"Error: Instance '{instance_name}' already has a kernel loaded.", err=True)
+            click.echo(f"Note: Unload it first: kerf unload {instance_name}", err=True)
+            sys.exit(1)
 
         # Validate kernel file
         kernel_path = Path(kernel)
