@@ -26,15 +26,15 @@ from kerf.delete import main as delete_main
 from kerf.load import main as load_main
 
 
-@pytest.fixture
-def released(monkeypatch):
+@pytest.fixture(name="released")
+def released_fixture(monkeypatch):
     calls = []
-    monkeypatch.setattr(load_main, "release_rootfs", lambda name: calls.append(name))
+    monkeypatch.setattr(load_main, "release_rootfs", calls.append)
     return calls
 
 
-@pytest.fixture
-def kernel(tmp_path, monkeypatch):
+@pytest.fixture(name="kernel")
+def kernel_fixture(tmp_path, monkeypatch):
     path = tmp_path / "vmlinux"
     path.write_bytes(b"\x7fELF" + bytes(1020))
     monkeypatch.setattr(load_main, "resolve_instance", lambda name, id: ("vm1", 1))
