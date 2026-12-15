@@ -27,6 +27,7 @@ from kerf.vmlinuz import (
     LZ4_LEGACY_BLOCK_SIZE,
     LZ4_LEGACY_MAGIC,
     VmlinuzError,
+    decompress_image,
     extract_vmlinux,
     is_bzimage,
     is_compressed_image,
@@ -221,6 +222,12 @@ class TestExtractVmlinux:
         with pytest.raises(VmlinuzError, match="bzImage"):
             extract_vmlinux(make_elf64())
 
+    def test_rejects_oversized_payload(self):
+        # A few KB of gzip that unpacks to far more than the limit
+        bomb = gzip.compress(bytes(4 << 20))
+        with pytest.raises(VmlinuzError, match="larger than"):
+            extract_vmlinux(make_bzimage(bomb), limit=1 << 20)
+
 
 class TestOpenKernelFd:
     def test_elf_file_passthrough(self, tmp_path):
@@ -256,6 +263,13 @@ class TestOpenKernelFd:
         finally:
             os.close(fd)
 
+    def test_oversized_decompression_is_rejected(self, tmp_path):
+        path = tmp_path / "vmlinuz"
+        path.write_bytes(gzip.compress(bytes(4 << 20)))
+
+        with pytest.raises(VmlinuzError, match="larger than"):
+            open_kernel_fd(path, in_memory=True, limit=1 << 20)
+
     def test_flat_image_passthrough(self, tmp_path):
         # A RISC-V Image without EFI begins with a jump; what follows it
         # here would read as the 2-byte lzma magic at offset 0 otherwise
@@ -270,6 +284,21 @@ class TestOpenKernelFd:
             os.close(fd)
 
 
+class TestDecompressImage:
+    def test_unpacks_gzip_image(self):
+        image = make_flat_image()
+        assert decompress_image(gzip.compress(image)) == image
+
+    def test_rejects_oversized_output(self):
+        bomb = gzip.compress(bytes(4 << 20))
+        with pytest.raises(VmlinuzError, match="larger than"):
+            decompress_image(bomb, limit=1 << 20)
+
+    def test_accepts_output_of_exactly_the_limit(self):
+        image = make_flat_image()
+        assert decompress_image(gzip.compress(image), limit=len(image)) == image
+
+
 class TestIsCompressedImage:
     def test_detects_gzip_image(self):
         assert is_compressed_image(gzip.compress(make_flat_image()))
@@ -278,3 +307,4 @@ class TestIsCompressedImage:
         assert not is_compressed_image(make_elf64())
         assert not is_compressed_image(make_flat_image())
         assert not is_compressed_image(make_bzimage(gzip.compress(make_elf64())))
+
