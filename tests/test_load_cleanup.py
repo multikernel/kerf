@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A failed kerf load, and kerf delete, give back the rootfs built for an instance."""
+"""The rootfs kerf load builds for an instance: what replaces it, and what gives it back."""
 
 import errno
 import os
@@ -38,6 +38,7 @@ def kernel_fixture(tmp_path, monkeypatch):
     path = tmp_path / "vmlinux"
     path.write_bytes(b"\x7fELF" + bytes(1020))
     monkeypatch.setattr(load_main, "resolve_instance", lambda name, id: ("vm1", 1))
+    monkeypatch.setattr(load_main, "get_instance_status", lambda name: "ready")
     monkeypatch.setattr(load_main, "open_kernel_fd", lambda p: os.open(p, os.O_RDONLY))
     monkeypatch.setattr(load_main, "image_supports_lockdown", lambda fd: False)
     monkeypatch.setattr(load_main, "inspect_kernel_image", lambda p: {})
@@ -107,6 +108,21 @@ def test_load_without_a_rootfs_releases_nothing(kernel, released, monkeypatch):
     result = run_load(kernel)
 
     assert result.exit_code == 1
+    assert not released
+
+
+@pytest.mark.parametrize("status", ["loaded", "active"])
+def test_loaded_instance_keeps_its_rootfs(kernel, released, monkeypatch, status):
+    built = []
+    monkeypatch.setattr(load_main, "get_instance_status", lambda name: status)
+    monkeypatch.setattr(kerf.daxfs, "create_daxfs_image",
+                        lambda path, name: built.append(name))
+
+    result = run_load(kernel, *rootfs_args(kernel.parent))
+
+    assert result.exit_code == 1
+    assert "kerf unload vm1" in result.output
+    assert not built
     assert not released
 
 
