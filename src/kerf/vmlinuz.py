@@ -26,6 +26,7 @@ whole, and unpacking it yields the Image the kexec loader takes.
 """
 
 import bz2
+import io
 import importlib
 import lzma
 import os
@@ -59,6 +60,25 @@ LZ4_LEGACY_MAGIC = b"\x02\x21\x4c\x18"
 # A legacy LZ4 block holds at most this much data
 LZ4_LEGACY_BLOCK_SIZE = 8 << 20
 
+# Chunk size when copying a kernel into memory
+_COPY_SIZE = 1 << 20
+
+# Upper bound on the size of a kernel and of what it decompresses to
+_MAX_DECOMPRESSED = 512 << 20
+
+
+def _bounded(d, payload: bytes, limit: int) -> bytes:
+    """
+    Decompress with an output limit.
+
+    The decompressor stops silently at max_length, so one extra byte is
+    requested: getting it proves the stream held more than limit bytes.
+    """
+    out = d.decompress(payload, limit + 1)
+    if len(out) > limit:
+        raise VmlinuzError(f"decompressed kernel is larger than {limit} bytes")
+    return out
+
 
 def is_bzimage(data: bytes) -> bool:
     """Check for the x86 boot protocol magic in a kernel image."""
@@ -82,20 +102,20 @@ def is_compressed_image(data: bytes) -> bool:
     return compression_format(data) is not None
 
 
-def _gunzip(payload: bytes) -> bytes:
-    return zlib.decompressobj(zlib.MAX_WBITS | 16).decompress(payload)
+def _gunzip(payload: bytes, limit: int) -> bytes:
+    return _bounded(zlib.decompressobj(zlib.MAX_WBITS | 16), payload, limit)
 
 
-def _unxz(payload: bytes) -> bytes:
-    return lzma.LZMADecompressor(format=lzma.FORMAT_XZ).decompress(payload)
+def _unxz(payload: bytes, limit: int) -> bytes:
+    return _bounded(lzma.LZMADecompressor(format=lzma.FORMAT_XZ), payload, limit)
 
 
-def _unlzma(payload: bytes) -> bytes:
-    return lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(payload)
+def _unlzma(payload: bytes, limit: int) -> bytes:
+    return _bounded(lzma.LZMADecompressor(format=lzma.FORMAT_ALONE), payload, limit)
 
 
-def _bunzip2(payload: bytes) -> bytes:
-    return bz2.BZ2Decompressor().decompress(payload)
+def _bunzip2(payload: bytes, limit: int) -> bytes:
+    return _bounded(bz2.BZ2Decompressor(), payload, limit)
 
 
 def _codec(module: str):
@@ -112,19 +132,24 @@ def _codec(module: str):
 # kernel build follows with the size of the vmlinux
 
 
-def _unzstd(payload: bytes) -> bytes:
+def _unzstd(payload: bytes, limit: int) -> bytes:
     zstandard = _codec("zstandard")
     try:
-        return zstandard.ZstdDecompressor().decompressobj().decompress(payload)
+        with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(payload)) as r:
+            out = r.read(limit + 1)
+        if len(out) > limit:
+            raise VmlinuzError(f"decompressed kernel is larger than {limit} bytes")
+        return out
     except zstandard.ZstdError as e:
         raise VmlinuzError(f"kernel payload decompression failed: {e}") from e
 
 
-def _unlz4_legacy(payload: bytes) -> bytes:
+def _unlz4_legacy(payload: bytes, limit: int) -> bytes:
     """Decompress the legacy LZ4 format, the one the kernel build uses (lz4 -l)."""
     block = _codec("lz4.block")
     vmlinux = []
     offset = len(LZ4_LEGACY_MAGIC)
+    total = 0
     while offset + 4 <= len(payload):
         size = struct.unpack_from("<I", payload, offset)[0]
         offset += 4
@@ -132,21 +157,28 @@ def _unlz4_legacy(payload: bytes) -> bytes:
         if not 0 < size <= len(payload) - offset:
             break
         try:
-            vmlinux.append(block.decompress(
+            chunk = block.decompress(
                 payload[offset:offset + size], uncompressed_size=LZ4_LEGACY_BLOCK_SIZE
-            ))
+            )
         except block.LZ4BlockError as e:
             raise VmlinuzError(f"kernel payload decompression failed: {e}") from e
+        total += len(chunk)
+        if total > limit:
+            raise VmlinuzError(f"decompressed kernel is larger than {limit} bytes")
+        vmlinux.append(chunk)
         offset += size
     return b"".join(vmlinux)
 
 
-def _unlz4_frame(payload: bytes) -> bytes:
+def _unlz4_frame(payload: bytes, limit: int) -> bytes:
     frame = _codec("lz4.frame")
     try:
-        return frame.LZ4FrameDecompressor().decompress(payload)
+        out = frame.LZ4FrameDecompressor().decompress(payload, max_length=limit + 1)
     except RuntimeError as e:
         raise VmlinuzError(f"kernel payload decompression failed: {e}") from e
+    if len(out) > limit:
+        raise VmlinuzError(f"decompressed kernel is larger than {limit} bytes")
+    return out
 
 
 _DECOMPRESSORS = [
@@ -175,11 +207,11 @@ def payload_compression(data: bytes) -> "str | None":
     return compression_format(_locate_payload(data))
 
 
-def _decompress(payload: bytes) -> bytes:
+def _decompress(payload: bytes, limit: int = _MAX_DECOMPRESSED) -> bytes:
     for magic, _, decompress in _DECOMPRESSORS:
         if payload.startswith(magic):
             try:
-                return decompress(payload)
+                return decompress(payload, limit)
             except (OSError, EOFError, zlib.error, lzma.LZMAError) as e:
                 raise VmlinuzError(f"kernel payload decompression failed: {e}") from e
     if payload.startswith(b"\x89LZO"):
@@ -227,9 +259,9 @@ def _locate_payload(data: bytes) -> bytes:
     return payload
 
 
-def extract_vmlinux(data: bytes) -> bytes:
+def extract_vmlinux(data: bytes, limit: int = _MAX_DECOMPRESSED) -> bytes:
     """Extract the embedded ELF vmlinux from a bzImage."""
-    vmlinux = _decompress(_locate_payload(data))
+    vmlinux = _decompress(_locate_payload(data), limit)
     if not vmlinux.startswith(ELF_MAGIC):
         raise VmlinuzError("decompressed payload is not an ELF image")
 
@@ -238,18 +270,52 @@ def extract_vmlinux(data: bytes) -> bytes:
     return vmlinux[:_elf_size(vmlinux)]
 
 
-def decompress_image(data: bytes) -> bytes:
+def decompress_image(data: bytes, limit: int = _MAX_DECOMPRESSED) -> bytes:
     """Unpack a kernel compressed as one file, such as Image.gz."""
-    return _decompress(data)
+    return _decompress(data, limit)
 
 
-def open_kernel_fd(path) -> int:
+def copy_to_memfd(fd: int, limit: int) -> int:
+    """
+    Copy a file into an anonymous in-memory file and return that.
+
+    Raises:
+        VmlinuzError: The file cannot be read, or is longer than limit bytes
+    """
+    memfd = os.memfd_create("kerf-kernel")
+    try:
+        offset = 0
+        while True:
+            chunk = os.pread(fd, _COPY_SIZE, offset)
+            if not chunk:
+                break
+            offset += len(chunk)
+            if offset > limit:
+                raise VmlinuzError(f"kernel is larger than {limit} bytes")
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(memfd, view):]
+        os.lseek(memfd, 0, os.SEEK_SET)
+    except OSError as e:
+        os.close(memfd)
+        raise VmlinuzError(f"Cannot read the kernel: {e}") from e
+    except BaseException:
+        os.close(memfd)
+        raise
+    return memfd
+
+
+def open_kernel_fd(path, in_memory: bool = False, limit: int = _MAX_DECOMPRESSED) -> int:
     """
     Open a kernel image for kexec_file_load.
 
     An ELF vmlinux or a flat Image is opened directly. A bzImage is
     decompressed and the embedded vmlinux is returned as an anonymous
     in-memory file, and so is what a compressed Image unpacks to.
+
+    With in_memory, a kernel that would be opened directly is copied into
+    an anonymous in-memory file too (at most limit bytes of it), so the
+    descriptor does not keep the file's filesystem busy.
     """
     with open(path, "rb") as f:
         head = f.read(BZIMAGE_HEADER_SIZE)
@@ -258,10 +324,18 @@ def open_kernel_fd(path) -> int:
         elif is_compressed_image(head):
             unpack = decompress_image
         else:
-            return os.open(str(path), os.O_RDONLY)
-        data = head + f.read()
+            fd = os.open(str(path), os.O_RDONLY)
+            if not in_memory:
+                return fd
+            try:
+                return copy_to_memfd(fd, limit)
+            finally:
+                os.close(fd)
+        data = head + f.read(limit + 1)
+        if len(data) > limit:
+            raise VmlinuzError(f"kernel is larger than {limit} bytes")
 
-    vmlinux = unpack(data)
+    vmlinux = unpack(data, limit)
     memfd = os.memfd_create("kerf-vmlinux")
     try:
         os.write(memfd, vmlinux)
