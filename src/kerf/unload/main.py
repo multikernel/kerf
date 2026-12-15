@@ -18,20 +18,17 @@ Kernel unloading subcommand implementation.
 
 import errno
 import sys
-from pathlib import Path
 from typing import Optional
 
 import click
 
 from ..instance import busy_note, unload_image
+from ..rootfs import release_rootfs
 from ..utils import resolve_instance
 
 
 def _cleanup_load_resources(instance_name: str, instance_id: int, verbose: bool) -> None:
-    """Clean up resources created by kerf load --image."""
-    import shutil
-
-    from ..daxfs import unmount_daxfs, DaxfsError
+    """Clean up resources created by kerf load."""
     from ..metadata import delete_instance_metadata
 
     try:
@@ -39,24 +36,7 @@ def _cleanup_load_resources(instance_name: str, instance_id: int, verbose: bool)
     except OSError as e:
         click.echo(f"Warning: Failed to remove instance metadata: {e}", err=True)
 
-    # Unmount the daxfs image, releasing its memory back to the pool
-    try:
-        unmount_daxfs(instance_name)
-        if verbose:
-            click.echo(f"✓ Unmounted daxfs image for '{instance_name}'")
-    except DaxfsError as e:
-        click.echo(f"Warning: {e}", err=True)
-
-    # Clean up extracted rootfs
-    rootfs_path = Path("/var/lib/kerf/rootfs") / instance_name
-    if rootfs_path.exists():
-        try:
-            shutil.rmtree(rootfs_path)
-            if verbose:
-                click.echo(f"✓ Cleaned up rootfs: {rootfs_path}")
-        except Exception as e:
-            if verbose:
-                click.echo(f"Warning: Failed to clean up rootfs: {e}", err=True)
+    release_rootfs(instance_name, verbose)
 
 
 @click.command(name="unload")
