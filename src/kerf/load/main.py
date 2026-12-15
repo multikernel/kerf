@@ -20,6 +20,7 @@ import errno
 import os
 import platform
 import sys
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -34,6 +35,7 @@ from ..metadata import (
 from ..initrd import InitrdError, open_initrd_with_kerf_init
 from ..instance import KEXEC_FILE_DEBUG, busy_note, load_image
 from ..lockdown import image_supports_lockdown
+from ..rootfs import release_rootfs
 from ..utils import resolve_instance
 from ..signature import kexec_signatures_enforced
 from ..vmlinuz import (
@@ -157,6 +159,7 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         kerf load custom --kernel=/boot/vmlinuz --rootfs-dir=/mnt/rootfs \\
                  --entrypoint=/sbin/init
     """
+    undo = ExitStack()
     try:
         if image and rootfs_dir:
             click.echo("Error: --image and --rootfs-dir are mutually exclusive", err=True)
@@ -206,6 +209,9 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         daxfs_image = None
         init_path = None
         image_id = None
+
+        if image or rootfs_dir:
+            undo.callback(release_rootfs, instance_name)
 
         if image:
             from ..docker.image import extract_image, DockerError
@@ -366,6 +372,7 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             flags = KEXEC_FILE_DEBUG if debug else 0
             # The descriptor is a handle only: the image stays loaded without it
             os.close(load_image(instance_id, kernel_fd, initrd_fd, cmdline_str, flags))
+            undo.pop_all()
 
             click.echo("✓ Kernel loaded successfully")
 
@@ -443,3 +450,5 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
 
             traceback.print_exc()
         sys.exit(1)
+    finally:
+        undo.close()

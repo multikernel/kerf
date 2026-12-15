@@ -27,6 +27,7 @@ import click
 from ..runtime import DeviceTreeManager
 from ..models import InstanceState
 from ..exceptions import ResourceError, ValidationError, KernelInterfaceError, ParseError
+from ..rootfs import release_rootfs
 from ..utils import get_instance_status, resolve_instance
 from ..vnet import Vnet, VnetError
 
@@ -163,6 +164,8 @@ def delete(
                 pass
 
             tx_id = manager.apply_removal_overlay(instance_name)
+
+            release_rootfs(instance_name, verbose)
 
             try:
                 from ..metadata import delete_instance_metadata
