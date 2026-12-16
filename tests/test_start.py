@@ -275,3 +275,9 @@ def test_start_puts_the_network_configuration_behind_append(spawn):
 
     assert result.exit_code == 0
     assert spawn.started_with == [f"{INITRAMFS} quiet ip=10.0.0.2:::255.255.255.0::eth0:off"]
+
+
+def test_entrypoint_cannot_replace_a_chained_init():
+    base = "rootfstype=daxfs init=/.kerf-init kerf.init=/sbin/init console=mktty0"
+    with pytest.raises(click.UsageError, match="--qcow2"):
+        _compose(base, entrypoint="/bin/sh")

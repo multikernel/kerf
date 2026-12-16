@@ -102,7 +102,8 @@ def test_kernel_comes_from_the_image_when_none_is_given(system):
     assert "rootfstype=daxfs" in cmdline
     assert "rootflags=phys=0x1000,size=4096" in cmdline
     assert f"init={KERF_INIT_PATH}" in cmdline
-    assert "kerf.entrypoint=/sbin/init" in cmdline
+    assert "kerf.init=/sbin/init" in cmdline
+    assert not any(w.startswith("kerf.entrypoint=") for w in cmdline)
     meta = system.seen["meta"]
     assert meta["rootfs"]["source"] == "qcow2"
     assert meta["rootfs"]["path"] == str(system.qcow2)
@@ -123,8 +124,8 @@ def test_entrypoint_overrides_the_default_init(system):
     result = invoke(f"--qcow2={system.qcow2}", "--entrypoint=/usr/lib/systemd/systemd")
     assert result.exit_code == 0, result.output
     cmdline = system.seen["cmdline"].split()
-    assert "kerf.entrypoint=/usr/lib/systemd/systemd" in cmdline
-    assert "kerf.entrypoint=/sbin/init" not in cmdline
+    assert "kerf.init=/usr/lib/systemd/systemd" in cmdline
+    assert "kerf.init=/sbin/init" not in cmdline
 
 
 def test_malformed_image_is_reported(system, monkeypatch):
@@ -142,3 +143,10 @@ def test_missing_qcow2_file_is_reported(system):
     result = invoke(f"--qcow2={system.tmp / 'missing.qcow2'}")
     assert result.exit_code == 3
     assert "does not exist" in result.output
+
+
+@pytest.mark.parametrize("entrypoint", ["/sbin/init --debug", "sbin/init"])
+def test_entrypoint_must_be_one_absolute_path(system, entrypoint):
+    result = invoke(f"--qcow2={system.qcow2}", f"--entrypoint={entrypoint}")
+    assert result.exit_code == 1
+    assert "one absolute path" in result.output

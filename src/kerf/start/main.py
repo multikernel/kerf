@@ -126,6 +126,11 @@ def compose_cmdline(  # pylint: disable=too-many-arguments,too-many-positional-a
                 "--entrypoint needs kerf-init as the spawn's init; "
                 "load it with --image or --rootfs-dir"
             )
+        if any(word.startswith("kerf.init=") for word in words):
+            raise click.UsageError(
+                "--entrypoint cannot replace the init a --qcow2 spawn was loaded "
+                "with; load it again with --entrypoint"
+            )
         words = [word for word in words if not word.startswith("kerf.entrypoint=")]
         quote = '"' if " " in entrypoint else ""
         words.append(f"kerf.entrypoint={quote}{entrypoint}{quote}")

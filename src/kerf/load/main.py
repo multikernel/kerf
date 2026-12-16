@@ -141,8 +141,10 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     With --qcow2, the root filesystem of a VM image becomes the daxfs root.
     Its /etc/fstab is emptied in the copy, because the spawn sees no block
     device. The kernel is taken from the image unless --kernel is given, and
-    the entrypoint defaults to /sbin/init. The initramfs inside the image is
-    not used, and nothing is written back to the image.
+    the entrypoint defaults to /sbin/init and runs as PID 1: kerf-init hands
+    over to it (kerf.init=), so it is one path without arguments and kerf exec
+    is not available. The initramfs inside the image is not used, and nothing
+    is written back to the image.
 
     If the spawn kernel builds daxfs as a module, pass --initrd with an
     initramfs containing daxfs.ko and an init that loads the module, mounts
@@ -345,6 +347,14 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             from ..vmimage import DEFAULT_ENTRYPOINT, rootfs_from_qcow2
 
             init_path = entrypoint or DEFAULT_ENTRYPOINT
+            # kerf-init execs it as PID 1 (kerf.init=): one path, no arguments
+            if not init_path.startswith("/") or any(c in init_path for c in ' \t\n"'):
+                click.echo(
+                    "Error: --entrypoint with --qcow2 must be one absolute path "
+                    "without arguments",
+                    err=True,
+                )
+                sys.exit(1)
 
             try:
                 if verbose:
@@ -388,7 +398,10 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             cmdline_parts.append("rootfstype=daxfs")
             cmdline_parts.append(f"rootflags=phys=0x{daxfs_image.phys_addr:x},size={daxfs_image.size}")
             cmdline_parts.append(f"init={KERF_INIT_PATH}")
-            if init_path:
+            if init_path and qcow2:
+                # An init such as systemd must be PID 1: kerf-init execs it
+                cmdline_parts.append(f"kerf.init={init_path}")
+            elif init_path:
                 # Quote entrypoint if it contains spaces
                 if ' ' in init_path:
                     cmdline_parts.append(f'kerf.entrypoint="{init_path}"')
@@ -397,7 +410,8 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             if verbose:
                 click.echo(f"Daxfs root: rootfstype=daxfs rootflags=phys=0x{daxfs_image.phys_addr:x},size={daxfs_image.size}")
                 if init_path:
-                    click.echo(f"Entrypoint: kerf.entrypoint={init_path}")
+                    key = "kerf.init" if qcow2 else "kerf.entrypoint"
+                    click.echo(f"Entrypoint: {key}={init_path}")
 
         # Last, so that it wins over anything given above
         required = required_kernel_params(cmdline_parts)
