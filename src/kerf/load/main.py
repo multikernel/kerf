@@ -139,8 +139,9 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     daxfs is built into the kernel).
 
     With --qcow2, the root filesystem of a VM image becomes the daxfs root.
-    Its /etc/fstab is emptied in the copy, because the spawn sees no block
-    device. The kernel is taken from the image unless --kernel is given, and
+    It boots with "rw fstab=no": systemd ignores the image's /etc/fstab,
+    whose block devices do not exist in the spawn, and mounts the root
+    read-write. The kernel is taken from the image unless --kernel is given, and
     the entrypoint defaults to /sbin/init and runs as PID 1: kerf-init hands
     over to it (kerf.init=), so it is one path without arguments and kerf exec
     is not available. The initramfs inside the image is not used, and nothing
@@ -398,6 +399,11 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             cmdline_parts.append("rootfstype=daxfs")
             cmdline_parts.append(f"rootflags=phys=0x{daxfs_image.phys_addr:x},size={daxfs_image.size}")
             cmdline_parts.append(f"init={KERF_INIT_PATH}")
+            if qcow2:
+                # The image's /etc/fstab names block devices the spawn does
+                # not have; systemd ignores it and mounts the root rw
+                cmdline_parts.append("rw")
+                cmdline_parts.append("fstab=no")
             if init_path and qcow2:
                 # An init such as systemd must be PID 1: kerf-init execs it
                 cmdline_parts.append(f"kerf.init={init_path}")

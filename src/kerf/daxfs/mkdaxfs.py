@@ -526,7 +526,6 @@ def create_daxfs_image(
     instance_name: str,
     heap_path: str = "/dev/dma_heap/multikernel",
     size: Optional[int] = None,
-    overrides: Optional[Dict[str, Path]] = None,
 ) -> DaxfsImage:
     """
     Create a daxfs filesystem image from a directory, with kerf-init at
@@ -538,8 +537,6 @@ def create_daxfs_image(
         instance_name: Name of the multikernel instance
         heap_path: Path to the DMA heap device
         size: Size to allocate (if None, calculated automatically)
-        overrides: Host files to put in the image instead of the rootfs
-            entries at these paths, as {"etc/fstab": Path(...)}
 
     Returns:
         DaxfsImage with physical address and size
@@ -550,9 +547,8 @@ def create_daxfs_image(
     if not os.path.isdir(rootfs_path):
         raise DaxfsError(f"Rootfs directory '{rootfs_path}' does not exist")
 
-    # kerf-init goes last, so that nothing can replace it
-    all_overrides = {**(overrides or {}), KERF_INIT_PATH[1:]: _kerf_init_binary()}
-    builder = DaxfsBuilder(rootfs_path, overrides=all_overrides)
+    builder = DaxfsBuilder(rootfs_path,
+                           overrides={KERF_INIT_PATH[1:]: _kerf_init_binary()})
     builder.scan()
     builder.build_tree()
     builder.calculate_offsets()

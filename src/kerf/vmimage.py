@@ -25,8 +25,7 @@ import contextlib
 import os
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Dict, Generator
+from typing import Generator
 
 from .bootkernel import open_kernel
 from .daxfs import DaxfsImage, create_daxfs_image
@@ -60,26 +59,6 @@ def mounted_qcow2(path: str) -> Generator[MountedImage, None, None]:
             yield stack.enter_context(mount_image(raw))
 
 
-@contextlib.contextmanager
-def empty_fstab(root: str) -> Generator[Dict[str, Path], None, None]:
-    """
-    Overrides that replace the /etc/fstab of a rootfs with an empty file.
-
-    The spawn sees no block device, so the entries for root, /boot and swap
-    would name devices that do not exist. Nothing is overridden when the
-    rootfs has no /etc/fstab, or when /etc is a symlink that the daxfs
-    builder does not follow.
-    """
-    etc = os.path.join(root, "etc")
-    if os.path.islink(etc) or not os.path.lexists(os.path.join(etc, "fstab")):
-        yield {}
-        return
-    with tempfile.TemporaryDirectory(prefix="kerf-fstab-") as tmp:
-        empty = Path(tmp) / "fstab"
-        empty.touch()
-        yield {"etc/fstab": empty}
-
-
 def rootfs_from_qcow2(path: str, instance_name: str, want_kernel: bool) -> Qcow2Rootfs:
     """
     Build the daxfs image of an instance from a qcow2 VM image.
@@ -103,8 +82,7 @@ def rootfs_from_qcow2(path: str, instance_name: str, want_kernel: bool) -> Qcow2
             if want_kernel:
                 # Before the unmount: the descriptor is in memory
                 kernel_fd, kernel_name = open_kernel(image)
-            with empty_fstab(image.root) as overrides:
-                daxfs = create_daxfs_image(image.root, instance_name, overrides=overrides)
+            daxfs = create_daxfs_image(image.root, instance_name)
     except BaseException:
         if kernel_fd >= 0:
             os.close(kernel_fd)

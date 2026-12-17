@@ -102,6 +102,8 @@ def test_kernel_comes_from_the_image_when_none_is_given(system):
     assert "rootfstype=daxfs" in cmdline
     assert "rootflags=phys=0x1000,size=4096" in cmdline
     assert f"init={KERF_INIT_PATH}" in cmdline
+    assert "rw" in cmdline
+    assert "fstab=no" in cmdline
     assert "kerf.init=/sbin/init" in cmdline
     assert not any(w.startswith("kerf.entrypoint=") for w in cmdline)
     meta = system.seen["meta"]
