@@ -277,7 +277,24 @@ def test_start_puts_the_network_configuration_behind_append(spawn):
     assert spawn.started_with == [f"{INITRAMFS} quiet ip=10.0.0.2:::255.255.255.0::eth0:off"]
 
 
+QCOW2 = "rootfstype=daxfs init=/.kerf-init rw fstab=no kerf.init=/sbin/init console=ttyMK0"
+
+
 def test_entrypoint_cannot_replace_a_chained_init():
-    base = "rootfstype=daxfs init=/.kerf-init kerf.init=/sbin/init console=ttyMK0"
     with pytest.raises(click.UsageError, match="--qcow2"):
-        _compose(base, entrypoint="/bin/sh")
+        _compose(QCOW2, entrypoint="/bin/sh")
+
+
+def test_lockdown_works_on_a_spawn_that_hands_over_to_its_init():
+    cmdline, request = _compose(QCOW2, lockdown="integrity")
+
+    assert cmdline == f"{QCOW2} lockdown=integrity"
+    assert not request.chained
+
+
+def test_deny_on_a_spawn_that_hands_over_is_only_pinned():
+    cmdline, request = _compose(QCOW2, lockdown="integrity", deny="kcore")
+
+    assert cmdline == f"{QCOW2} lockdown=integrity kerf.deny=kcore"
+    assert request.chained
+    assert "root in the spawn" in request.warnings[0]

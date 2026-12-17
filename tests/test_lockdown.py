@@ -30,8 +30,9 @@ from kerf.lockdown import (
 MARKER = b"Kernel is locked down from %s; see man kernel_lockdown.7\n"
 
 
-def req(level="integrity", deny=None, cmdline=None, kerf_init=True, initrd=False):
-    return resolve_lockdown(level, deny, cmdline, kerf_init, initrd)
+def req(level="integrity", deny=None, cmdline=None, kerf_init=True, initrd=False,
+        handover=False):
+    return resolve_lockdown(level, deny, cmdline, kerf_init, initrd, handover)
 
 
 def test_nothing_requested():
@@ -142,6 +143,14 @@ def test_an_initrd_ahead_of_kerf_init_is_trusted_and_said_so():
     assert not r.chained
     assert r.params == ("lockdown=integrity", "kerf.deny=kcore")
     assert len(r.warnings) == 1 and "initrd runs before" in r.warnings[0]
+
+
+def test_deny_when_kerf_init_hands_over_is_only_pinned():
+    r = req(deny="kcore", cmdline="init=/.kerf-init kerf.init=/sbin/init", handover=True)
+
+    assert r.chained
+    assert r.params == ("lockdown=integrity", "kerf.deny=kcore")
+    assert len(r.warnings) == 1 and "root in the spawn" in r.warnings[0]
 
 
 def test_level_without_deny_never_chains():
