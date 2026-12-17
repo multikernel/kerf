@@ -20,7 +20,7 @@ Every resource is described in a device tree that the host kernel holds. `kerf` 
 
 - **Resource pool**: reserve CPUs, memory and devices for multikernel use, and reshape the pool while it is live
 - **Instance lifecycle**: create, update and delete kernel instances, each with its own slice of the pool
-- **Kernel loading and execution**: load a kernel image with an initrd, a Docker image or a rootfs directory, then boot and shut it down
+- **Kernel loading and execution**: load a kernel image with an initrd, a Docker image, a rootfs directory or a qcow2 VM image, then boot and shut it down
 - **Mandatory validation**: every operation checks for CPU, memory and device conflicts; validation cannot be skipped
 - **Signing and lockdown**: sign spawn kernels, and lock them down per run
 - **Access to running instances**: run commands inside an instance or attach to its console

@@ -315,6 +315,8 @@ def _display_rootfs_metadata(rootfs: Dict, verbose: bool = False):
             click.echo(f"    {'Image Id':15} {rootfs['image_id']}")
         if verbose and rootfs.get("path"):
             click.echo(f"    {'Extracted To':15} {rootfs['path']}")
+    elif rootfs.get("source") == "qcow2" and rootfs.get("path"):
+        click.echo(f"    {'Source':15} {rootfs['path']} (qcow2)")
     elif rootfs.get("path"):
         click.echo(f"    {'Source':15} {rootfs['path']} (directory)")
     if rootfs.get("entrypoint"):
