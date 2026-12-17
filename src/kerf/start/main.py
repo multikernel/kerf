@@ -119,6 +119,7 @@ def compose_cmdline(  # pylint: disable=too-many-arguments,too-many-positional-a
     """
     words = split_cmdline(base)
     kerf_init = _runs_kerf_init(words)
+    handover = kerf_init and any(word.startswith("kerf.init=") for word in words)
 
     if entrypoint:
         if not kerf_init:
@@ -126,7 +127,7 @@ def compose_cmdline(  # pylint: disable=too-many-arguments,too-many-positional-a
                 "--entrypoint needs kerf-init as the spawn's init; "
                 "load it with --image or --rootfs-dir"
             )
-        if any(word.startswith("kerf.init=") for word in words):
+        if handover:
             raise click.UsageError(
                 "--entrypoint cannot replace the init a --qcow2 spawn was loaded "
                 "with; load it again with --entrypoint"
@@ -138,7 +139,7 @@ def compose_cmdline(  # pylint: disable=too-many-arguments,too-many-positional-a
     words += split_cmdline(append or "")
     if not any(word.startswith("console=") for word in words):
         words.append(f"console={console}")
-    request = resolve_lockdown(lockdown, deny, " ".join(words), kerf_init, has_initrd)
+    request = resolve_lockdown(lockdown, deny, " ".join(words), kerf_init, has_initrd, handover)
     # After --append: with --deny on an initramfs spawn, kerf's rdinit= has
     # to be the last one for kerf-init to run first
     if request:
@@ -260,9 +261,9 @@ def start_cmd(  # pylint: disable=too-many-arguments,too-many-positional-argumen
 
     --deny is enforced by kerf-init. Loaded with --image or --rootfs-dir it is
     the spawn's PID 1 and keeps the restrictions in place for good. Loaded
-    with --initrd alone, kerf-init applies the restrictions before the
-    initramfs's own init runs and then hands over to it; from there on they
-    hold only until root in the spawn removes them.
+    with --qcow2 or with --initrd alone, kerf-init applies the restrictions
+    before the image's own init runs and then hands over to it; from there on
+    they hold only until root in the spawn removes them.
 
     Use --attach to immediately attach to the instance's console after boot.
     Press Ctrl+] followed by . to detach from the console.

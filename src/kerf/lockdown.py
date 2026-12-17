@@ -92,7 +92,7 @@ class LockdownRequest:
     deny: Tuple[str, ...]
     params: Tuple[str, ...]
     warnings: Tuple[str, ...]
-    # kerf-init has to be added to the initrd, to run ahead of its init
+    # kerf-init hands over to another init, so the deny list is only pinned
     chained: bool = False
 
 
@@ -127,11 +127,12 @@ def _check_options(level: Optional[str], kerf_init: bool, initrd: bool) -> None:
         )
 
 
-def _check_cmdline(words: List[str], level: str, denying: bool) -> bool:
+def _check_cmdline(words: List[str], level: str, denying: bool, handover: bool) -> bool:
     """Check the user's command line; return whether it already sets the level."""
     if any(word.startswith("kerf.deny=") for word in words):
         raise LockdownError("kerf.deny= is reserved; use --deny")
-    if any(word.startswith("kerf.init=") for word in words):
+    # kerf-init hands over to the first kerf.init=, which load put there
+    if not handover and any(word.startswith("kerf.init=") for word in words):
         raise LockdownError("kerf.init= is reserved")
 
     wanted = f"lockdown={level}"
@@ -194,6 +195,7 @@ def resolve_lockdown(
     cmdline: Optional[str],
     kerf_init: bool,
     initrd: bool,
+    handover: bool = False,
 ) -> Optional[LockdownRequest]:
     """
     Validate --lockdown and --deny against the rest of a kerf start request.
@@ -204,6 +206,7 @@ def resolve_lockdown(
         cmdline: The command line of the run without them
         kerf_init: Whether kerf-init will be the spawn's init
         initrd: Whether the spawn was loaded with an initrd
+        handover: Whether kerf-init execs an init named when it was loaded
 
     Returns:
         The request, or None when neither option was given
@@ -217,20 +220,21 @@ def resolve_lockdown(
         _check_options(level, kerf_init, initrd)
 
     words = (cmdline or "").split()
-    level_set = _check_cmdline(words, level, deny is not None)
+    level_set = _check_cmdline(words, level, deny is not None, handover)
     names, warnings = _parse_deny(deny) if deny is not None else ((), ())
-    chained = bool(names) and not kerf_init
+    chained = bool(names) and (handover or not kerf_init)
 
     params = [] if level_set else [f"lockdown={level}"]
     if names:
         params.append(f"kerf.deny={','.join(names)}")
-    if chained:
+    if names and not kerf_init:
         params.extend(_chain_params(words))
+    if chained:
         warnings += (
-            "with an initrd alone the deny list is only pinned in a bpffs; it holds "
-            "until root in the spawn removes the pin",
+            "kerf-init hands over to the spawn's own init, so the deny list is only "
+            "pinned in a bpffs; it holds until root in the spawn removes the pin",
         )
-    elif names and initrd:
+    if names and initrd and kerf_init:
         warnings += ("the initrd runs before the deny list is in force",)
     return LockdownRequest(level, names, tuple(params), warnings, chained)
 
