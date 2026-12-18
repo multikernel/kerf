@@ -381,7 +381,6 @@ class DeviceTreeParser:
 
         # Parse optional properties
         device_type = None
-        device_name = None
         pci_id = None
         vendor_id = None
         device_id = None
@@ -394,11 +393,6 @@ class DeviceTreeParser:
 
         try:
             device_type = self.fdt.getprop(node_offset, 'device-type').as_str()
-        except libfdt.FdtException:
-            pass
-
-        try:
-            device_name = self.fdt.getprop(node_offset, 'device-name').as_str()
         except libfdt.FdtException:
             pass
 
@@ -454,7 +448,6 @@ class DeviceTreeParser:
             name=name,
             compatible=compatible,
             device_type=device_type,
-            device_name=device_name,
             pci_id=pci_id,
             label=label,
             vendor_id=vendor_id,

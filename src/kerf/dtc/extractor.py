@@ -148,9 +148,6 @@ class InstanceExtractor:
             if device_info.compatible:
                 fdt_sw.property_string("compatible", device_info.compatible)
 
-            if device_info.device_name:
-                fdt_sw.property_string("device-name", device_info.device_name)
-
             if device_info.pci_id:
                 fdt_sw.property_string("pci-id", device_info.pci_id)
 
