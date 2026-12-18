@@ -129,8 +129,7 @@ class DeviceInfo:
 
     name: str
     compatible: str
-    device_type: Optional[str] = None  # "pci", "platform", etc.
-    device_name: Optional[str] = None  # For platform devices (e.g., "serial8250")
+    device_type: Optional[str] = None  # "pci"
     pci_id: Optional[str] = None
     label: Optional[str] = None  # Its name where it was pooled (e.g., "enP1s1f1")
     vendor_id: Optional[int] = None

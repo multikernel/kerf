@@ -88,13 +88,10 @@ def test_find_device_by_node_name_label_or_address():
                                     device_type="pci", pci_id="0000:4f:01.0", label="nvme0"),
         pci_0001_01_00_1=DeviceInfo(name="pci_0001_01_00_1", compatible="pci-network",
                                     device_type="pci", pci_id="0001:01:00.1", label="enP1s1f1"),
-        serial_console=DeviceInfo(name="serial_console", compatible="ns16550",
-                                  device_type="platform", device_name="serial8250"),
     )
     for ref in ("pci_0000_4f_01_0", "nvme0", "0000:4f:01.0", "0000:4F:01.0"):
         assert inventory.find_device(ref) == "pci_0000_4f_01_0"
     assert inventory.find_device("enP1s1f1") == "pci_0001_01_00_1"
-    assert inventory.find_device("serial_console") == "serial_console"
     assert inventory.find_device("nvme1") is None
     assert inventory.find_device("0000:4f:01.1") is None
     assert _inventory().find_device("nvme0") is None

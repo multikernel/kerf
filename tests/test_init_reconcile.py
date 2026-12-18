@@ -337,7 +337,7 @@ def test_a_pooled_device_is_resolved_from_the_pool(monkeypatch, ref):
     """A NIC in the pool no longer exists on the host, so init takes it
     from the live tree instead of failing to detect it."""
     monkeypatch.setattr(main, "get_valid_apic_ids_from_system", lambda: {0, 1, 2, 3})
-    monkeypatch.setattr(main, "detect_device_from_system", lambda name: None)
+    monkeypatch.setattr(main, "detect_pci_device", lambda name: None)
 
     requested = main.build_baseline_from_cmdline("1-3", memory="512MB", devices=ref,
                                                  pool_devices=_pooled_nic())
@@ -349,7 +349,7 @@ def test_a_pooled_device_is_resolved_from_the_pool(monkeypatch, ref):
 
 def test_a_pooled_device_keeps_a_new_name(monkeypatch):
     monkeypatch.setattr(main, "get_valid_apic_ids_from_system", lambda: {0, 1, 2, 3})
-    monkeypatch.setattr(main, "detect_device_from_system", lambda name: None)
+    monkeypatch.setattr(main, "detect_pci_device", lambda name: None)
 
     requested = main.build_baseline_from_cmdline("1-3", memory="512MB", devices="0000:09:00.0=uplink",
                                                  pool_devices=_pooled_nic())
@@ -359,7 +359,7 @@ def test_a_pooled_device_keeps_a_new_name(monkeypatch):
 
 def test_an_unknown_device_is_still_an_error(monkeypatch):
     monkeypatch.setattr(main, "get_valid_apic_ids_from_system", lambda: {0, 1, 2, 3})
-    monkeypatch.setattr(main, "detect_device_from_system", lambda name: None)
+    monkeypatch.setattr(main, "detect_pci_device", lambda name: None)
 
     with pytest.raises(KernelInterfaceError, match="enp7s0"):
         main.build_baseline_from_cmdline("1-3", memory="512MB", devices="enp7s0",
@@ -404,7 +404,7 @@ def test_the_boot_cpu_is_found_by_its_own_id(monkeypatch):
 
 def test_a_nic_keeps_its_interface_name_verbatim(monkeypatch):
     monkeypatch.setattr(main, "get_valid_apic_ids_from_system", lambda: {0, 1, 2, 3})
-    monkeypatch.setattr(main, "detect_device_from_system", lambda name: DeviceInfo(
+    monkeypatch.setattr(main, "detect_pci_device", lambda name: DeviceInfo(
         name=name, compatible="pci-network", device_type="pci", pci_id="0001:01:00.1",
         vendor_id=0x15B3, device_id=0x1019))
 
@@ -416,7 +416,7 @@ def test_a_nic_keeps_its_interface_name_verbatim(monkeypatch):
 
 def test_an_nvme_controller_is_named_by_its_controller(monkeypatch):
     monkeypatch.setattr(main, "get_valid_apic_ids_from_system", lambda: {0, 1, 2, 3})
-    monkeypatch.setattr(main, "detect_device_from_system", lambda name: DeviceInfo(
+    monkeypatch.setattr(main, "detect_pci_device", lambda name: DeviceInfo(
         name=name, compatible="pci-storage", device_type="pci", pci_id="0000:4f:00.0"))
 
     requested = main.build_baseline_from_cmdline("1-3", memory="512MB", devices="nvme1n1")

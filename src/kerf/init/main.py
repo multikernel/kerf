@@ -261,67 +261,6 @@ def detect_pci_device(device_name: str) -> Optional[DeviceInfo]:
         return None
 
 
-def detect_platform_device(device_name: str) -> Optional[DeviceInfo]:
-    """
-    Detect platform device information from the system.
-
-    Args:
-        device_name: Device name (e.g., "serial_console")
-
-    Returns:
-        DeviceInfo with detected platform information, or None if not found
-    """
-    try:
-        platform_devices = Path('/sys/devices/platform')
-        if not platform_devices.exists():
-            return None
-
-        if 'serial' in device_name.lower() or 'console' in device_name.lower():
-            serial_path = platform_devices / 'serial8250'
-            if serial_path.exists():
-                return DeviceInfo(
-                    name=device_name,
-                    compatible="ns16550",
-                    device_type="platform",
-                    device_name="serial8250"
-                )
-
-        for platform_dev in platform_devices.iterdir():
-            if platform_dev.name in device_name or device_name in platform_dev.name:
-                return DeviceInfo(
-                    name=device_name,
-                    compatible="platform-device",
-                    device_type="platform",
-                    device_name=platform_dev.name
-                )
-
-        return None
-    except (OSError, IOError, ValueError):
-        return None
-
-
-def detect_device_from_system(device_name: str) -> Optional[DeviceInfo]:
-    """
-    Detect device information from the system.
-    Tries PCI first, then platform devices.
-
-    Args:
-        device_name: Device name to detect
-
-    Returns:
-        DeviceInfo with detected information, or None if not found
-    """
-    pci_device = detect_pci_device(device_name)
-    if pci_device:
-        return pci_device
-
-    platform_device = detect_platform_device(device_name)
-    if platform_device:
-        return platform_device
-
-    return None
-
-
 def get_total_cpus_from_system() -> Optional[int]:
     """
     Get total number of logical CPUs from the system via sysfs.
@@ -691,7 +630,7 @@ def build_baseline_from_cmdline(
     device_dict = {}
     for entry in parse_device_request(devices):
         host_name, label = split_name(entry)
-        device_info = detect_device_from_system(host_name)
+        device_info = detect_pci_device(host_name)
         if not device_info:
             # A device already in the pool is no longer on the host
             device_info = pooled_device(pool_devices, host_name)
@@ -730,8 +669,6 @@ def build_baseline_from_cmdline(
                 click.echo(f"  Vendor ID: 0x{device_info.vendor_id:04x}")
             if device_info.device_id is not None:
                 click.echo(f"  Device ID: 0x{device_info.device_id:04x}")
-            if device_info.device_name:
-                click.echo(f"  Device Name: {device_info.device_name}")
 
     hardware = HardwareInventory(
         cpus=cpu_allocation,
