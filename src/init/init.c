@@ -380,6 +380,7 @@ static int setup_signalfd(void)
     sigaddset(&mask, SIGTERM);
     sigaddset(&mask, SIGINT);
     sigaddset(&mask, SIGHUP);
+    sigaddset(&mask, SIGUSR2);
     sigprocmask(SIG_BLOCK, &mask, NULL);
     return signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
 }
@@ -418,6 +419,19 @@ static void reap_children(void)
         power_off();
 }
 
+/*
+ * Busybox poweroff asks PID 1 with SIGUSR2, and the spawn kernel runs
+ * poweroff when its host shuts it down. The entrypoint gets the chance
+ * to stop; its exit powers off.
+ */
+static void stop_entrypoint(void)
+{
+    if (child_pid > 0)
+        kill(child_pid, SIGTERM);
+    else
+        power_off();
+}
+
 static void handle_signals(int sfd)
 {
     struct signalfd_siginfo si;
@@ -425,6 +439,8 @@ static void handle_signals(int sfd)
     while (read(sfd, &si, sizeof(si)) == sizeof(si)) {
         if (si.ssi_signo == SIGCHLD)
             reap_children();
+        else if (si.ssi_signo == SIGUSR2)
+            stop_entrypoint();
         else if (child_pid > 0)
             kill(child_pid, si.ssi_signo);
     }
