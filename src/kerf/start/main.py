@@ -205,7 +205,7 @@ def _record_run(instance_id: int, metadata: Optional[dict], cmdline: Optional[st
 @click.option(
     "--console",
     "console_device",
-    default="mktty0",
+    default="ttyMK0",
     show_default=True,
     help="Console device for this run, ignored when the command line already sets console=",
 )

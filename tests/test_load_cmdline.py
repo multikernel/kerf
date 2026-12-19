@@ -24,7 +24,7 @@ PSEUDO_NMI = "irqchip.gicv3_pseudo_nmi=1"
 
 def test_arm64_spawn_always_gets_pseudo_nmis():
     assert required_kernel_params([], "aarch64") == [PSEUDO_NMI]
-    assert required_kernel_params(["root=/dev/vda console=mktty0"], "arm64") == [PSEUDO_NMI]
+    assert required_kernel_params(["root=/dev/vda console=ttyMK0"], "arm64") == [PSEUDO_NMI]
 
 
 def test_x86_needs_nothing():
@@ -32,7 +32,7 @@ def test_x86_needs_nothing():
 
 
 def test_not_repeated_when_already_in_effect():
-    assert not required_kernel_params([f"quiet {PSEUDO_NMI}", "console=mktty0"], "aarch64")
+    assert not required_kernel_params([f"quiet {PSEUDO_NMI}", "console=ttyMK0"], "aarch64")
 
 
 def test_wins_over_a_command_line_that_turns_it_off():

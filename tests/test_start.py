@@ -27,8 +27,8 @@ from kerf.lockdown import LockdownError
 from kerf.start import main as start_main
 from kerf.start.main import build_ip_param, compose_cmdline, split_cmdline
 
-DAXFS = 'rootfstype=daxfs init=/.kerf-init kerf.entrypoint="/bin/sleep 20" console=mktty0'
-INITRAMFS = "root=/dev/vda console=mktty0"
+DAXFS = 'rootfstype=daxfs init=/.kerf-init kerf.entrypoint="/bin/sleep 20" console=ttyMK0'
+INITRAMFS = "root=/dev/vda console=ttyMK0"
 
 
 @pytest.fixture(autouse=True)
@@ -49,19 +49,19 @@ def test_quoted_parameters_stay_whole():
         "rootfstype=daxfs",
         "init=/.kerf-init",
         'kerf.entrypoint="/bin/sleep 20"',
-        "console=mktty0",
+        "console=ttyMK0",
     ]
 
 
 def _compose(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     base, has_initrd=False, lockdown=None, deny=None, entrypoint=None, append=None,
-    console="mktty0",
+    console="ttyMK0",
 ):
     return compose_cmdline(base, has_initrd, console, lockdown, deny, entrypoint, append)
 
 
 def test_console_is_added_to_a_command_line_without_one():
-    assert _compose("root=/dev/vda")[0] == "root=/dev/vda console=mktty0"
+    assert _compose("root=/dev/vda")[0] == "root=/dev/vda console=ttyMK0"
     assert _compose("root=/dev/vda", console="ttynull")[0] == "root=/dev/vda console=ttynull"
 
 
@@ -72,7 +72,7 @@ def test_console_is_added_to_a_command_line_without_one():
 def test_console_option_gives_way_to_a_console_already_set(base, append):
     cmdline, _ = _compose(base, append=append)
 
-    assert "console=mktty0" not in cmdline and "console=ttyS0" in cmdline
+    assert "console=ttyMK0" not in cmdline and "console=ttyS0" in cmdline
 
 
 def test_entrypoint_replaces_the_loaded_one():
@@ -80,7 +80,7 @@ def test_entrypoint_replaces_the_loaded_one():
 
     assert request is None
     assert cmdline == (
-        "rootfstype=daxfs init=/.kerf-init console=mktty0 "
+        "rootfstype=daxfs init=/.kerf-init console=ttyMK0 "
         "kerf.entrypoint=\"/bin/sh -c 'exit 4'\""
     )
 
@@ -278,6 +278,6 @@ def test_start_puts_the_network_configuration_behind_append(spawn):
 
 
 def test_entrypoint_cannot_replace_a_chained_init():
-    base = "rootfstype=daxfs init=/.kerf-init kerf.init=/sbin/init console=mktty0"
+    base = "rootfstype=daxfs init=/.kerf-init kerf.init=/sbin/init console=ttyMK0"
     with pytest.raises(click.UsageError, match="--qcow2"):
         _compose(base, entrypoint="/bin/sh")

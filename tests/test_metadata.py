@@ -194,7 +194,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=self._metadata(),
         )
 
@@ -213,7 +213,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
         )
         assert "Initrd" not in capsys.readouterr().out
@@ -226,7 +226,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
         )
         assert "/boot/initrd.img (uncompressed cpio)" in capsys.readouterr().out
@@ -253,7 +253,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=self._metadata(),
         )
         out = capsys.readouterr().out
@@ -262,7 +262,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=self._metadata(),
             verbose=True,
         )
@@ -284,7 +284,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
         )
         out = capsys.readouterr().out
@@ -308,7 +308,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
             verbose=True,
         )
@@ -327,14 +327,14 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
         )
         assert "ef" * 32 not in capsys.readouterr().out
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
             verbose=True,
         )
@@ -352,7 +352,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
         )
         out = capsys.readouterr().out
@@ -364,7 +364,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=self._metadata(),
         )
         assert "Rootfs:" not in capsys.readouterr().out
@@ -378,7 +378,7 @@ class TestDisplayMetadata:
 
         display_instance_info(
             {"name": "web-server", "id": "1", "status": "loaded"},
-            image={"cmdline": "console=mktty0"},
+            image={"cmdline": "console=ttyMK0"},
             metadata=metadata,
         )
         assert "vmlinux (ELF)" in capsys.readouterr().out

@@ -44,7 +44,7 @@ def test_instance_id_goes_into_the_upper_flag_bits():
 class FakeKernel:
     """Stands in for kexec_file_load() and the ioctls of the descriptor."""
 
-    def __init__(self, state=instance.KEXEC_MK_STATE_LOADED, cmdline="console=mktty0"):
+    def __init__(self, state=instance.KEXEC_MK_STATE_LOADED, cmdline="console=ttyMK0"):
         self.state = state
         self.loaded_cmdline = cmdline
         self.calls = []
@@ -129,9 +129,9 @@ def test_start_without_a_command_line_passes_none(kernel, fd):
 
 
 def test_start_passes_the_command_line_with_its_terminator(kernel, fd):
-    instance.start(fd, "console=mktty0 quiet")
+    instance.start(fd, "console=ttyMK0 quiet")
 
-    assert kernel.calls == [("start", 0, b"console=mktty0 quiet\0")]
+    assert kernel.calls == [("start", 0, b"console=ttyMK0 quiet\0")]
 
 
 def test_info_reports_the_state(kernel, fd):
@@ -151,14 +151,14 @@ def test_a_ready_instance_is_neither_loaded_nor_running(kernel, fd):
 
 
 def test_cmdline_reads_what_the_image_was_loaded_with(fd):
-    assert instance.loaded_cmdline(fd) == "console=mktty0"
+    assert instance.loaded_cmdline(fd) == "console=ttyMK0"
 
 
 def test_kerf_start_boots_the_instance(kernel):
     result = CliRunner().invoke(main, ["start", "web"])
 
     assert result.exit_code == 0
-    assert ("start", 0, b"console=mktty0\0") in kernel.calls
+    assert ("start", 0, b"console=ttyMK0\0") in kernel.calls
 
 
 def test_kerf_start_explains_a_missing_image(kernel):

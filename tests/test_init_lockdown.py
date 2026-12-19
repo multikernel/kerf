@@ -164,7 +164,7 @@ def run_setup(cmdline):
 
 @pytest.mark.parametrize("cmdline", [
     "",
-    "root=/dev/vda console=mktty0",
+    "root=/dev/vda console=ttyMK0",
     "nolockdown=integrity foo.kerf.deny=kcore",
     "lockdown=bogus lockdown=",
     'kerf.entrypoint="/bin/sh -c lockdown=integrity kerf.deny=kcore" quiet',
