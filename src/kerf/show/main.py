@@ -247,8 +247,6 @@ def _display_devices(devices: Dict[str, DeviceInfo]):
             click.echo(f"      Type:          {device_info.device_type}")
         if device_info.pci_id:
             click.echo(f"      PCI ID:        {device_info.pci_id}")
-        if device_info.iommu_base is not None:
-            click.echo(f"      IOMMU Unit:    0x{device_info.iommu_base:x}")
         if device_info.sriov_vfs:
             click.echo(f"      SR-IOV VFs:    {device_info.sriov_vfs} total")
             if device_info.available_vfs:

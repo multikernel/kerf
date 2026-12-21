@@ -134,7 +134,6 @@ class DeviceInfo:
     label: Optional[str] = None  # Its name where it was pooled (e.g., "enP1s1f1")
     vendor_id: Optional[int] = None
     device_id: Optional[int] = None
-    iommu_base: Optional[int] = None  # Register base of the IOMMU unit it sits behind
     sriov_vfs: Optional[int] = None
     host_reserved_vf: Optional[int] = None
     available_vfs: Optional[List[int]] = None
