@@ -554,8 +554,14 @@ def load(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 click.echo(
                     "Note: Invalid arguments. Check kernel image format and flags.", err=True
                 )
-            elif e.errno == 95:  # EOPNOTSUPP
-                click.echo("Note: kexec_file_load not supported on this system.", err=True)
+            elif e.errno == errno.ENOEXEC:
+                click.echo(
+                    "Note: the kernel may not be multikernel-capable (no multikernel "
+                    "entry point). Pass --kernel with a kernel built with "
+                    "CONFIG_MULTIKERNEL; dmesg has details.", err=True
+                )
+            elif e.errno == errno.EOPNOTSUPP:
+                click.echo("Note: not supported by this host; see dmesg.", err=True)
             sys.exit(1)
 
         finally:
