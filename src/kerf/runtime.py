@@ -182,6 +182,30 @@ class DeviceTreeManager:
             KernelInterfaceError: If the write fails or the kernel reports a
                                   status other than applied
         """
+        # Opt in only if the kernel advertises the per-open ABI.
+        try:
+            fd = os.open(self.overlays_dir / "submit", os.O_RDWR | os.O_CLOEXEC)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise KernelInterfaceError(f"Cannot open overlay receipt: {e}") from e
+        else:
+            try:
+                if os.write(fd, dtbo_data) != len(dtbo_data):
+                    raise KernelInterfaceError("Short overlay write; reconcile before retry")
+                raw = os.pread(fd, 64, 0)
+                receipt = re.fullmatch(rb"v1 ([1-9][0-9]*) (applied|failed)\n", raw)
+                if receipt is None:
+                    raise KernelInterfaceError("Unknown overlay outcome; reconcile before retry")
+                number = receipt.group(1).decode("ascii")
+                if receipt.group(2) != b"applied":
+                    raise KernelInterfaceError(f"Overlay transaction {number} failed")
+                return number
+            except OSError as e:
+                raise KernelInterfaceError(f"Unknown overlay outcome; reconcile before retry: {e}") from e
+            finally:
+                os.close(fd)
+
         if not self.overlays_new.exists():
             raise KernelInterfaceError(f"Overlay interface not found: {self.overlays_new}")
 
